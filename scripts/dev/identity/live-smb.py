@@ -3,71 +3,17 @@ import json
 import os
 from pathlib import Path
 import pty
-import pwd
 import re
 import select
-import signal
 import subprocess
 import sys
 import tempfile
 import time
 
 
+
 def fail(message):
     raise SystemExit('FAIL: ' + message)
-
-
-def status():
-    result = subprocess.check_output(['smbstatus', '--json'], timeout=10)
-    document = json.loads(result)
-    if not document.get('version', '').startswith('4.22.11-'):
-        fail('untested Samba session schema')
-    return document
-
-
-def disconnect():
-    alice_uid = pwd.getpwnam('LAB\\alice').pw_uid
-    master = int(Path('/run/samba/smbd.pid').read_text())
-    before = status()['sessions']
-    targets = {int(value['server_id']['pid']): value['server_id']['unique_id']
-               for value in before.values() if value['uid'] == alice_uid}
-    if not targets:
-        fail('no synthetic Alice session exists to revoke')
-    closed = 0
-    for pid, unique_id in targets.items():
-        if pid <= 1 or pid == master:
-            fail('refusing to signal the file-server master')
-        with_pid = [value for value in before.values() if int(value['server_id']['pid']) == pid]
-        if any(value['uid'] != alice_uid for value in with_pid):
-            fail('worker also hosts a different user; no collateral disconnect allowed')
-        fd = os.pidfd_open(pid)
-        try:
-            # smbd workers may be non-dumpable, making /proc/PID/exe unreadable
-            # without ptrace privileges. Validate their kernel parent/name instead.
-            process_stat = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
-            if (int(process_stat[1]) != master
-                    or not Path(f'/proc/{pid}/comm').read_text().strip().startswith('smbd')):
-                fail('worker is not a child of the file-server master')
-            current = list(status()['sessions'].values())
-            if any(int(value['server_id']['pid']) == pid and value['uid'] != alice_uid for value in current):
-                fail('worker now hosts another user; refusing collateral disconnect')
-            if not any(value['uid'] == alice_uid and int(value['server_id']['pid']) == pid
-                       and value['server_id']['unique_id'] == unique_id for value in current):
-                fail('worker session changed during validation')
-            # pidfd pins the checked process, so a reused numeric PID cannot be targeted.
-            signal.pidfd_send_signal(fd, signal.SIGTERM)
-            closed += 1
-        finally:
-            os.close(fd)
-    for _ in range(50):
-        if not any(int(value['server_id']['pid']) in targets for value in status()['sessions'].values()):
-            break
-        time.sleep(0.1)
-    else:
-        fail('target workers did not close')
-    if int(Path('/run/samba/smbd.pid').read_text()) != master:
-        fail('file-server master changed during targeted revocation')
-    print(json.dumps({'closed_workers': closed, 'master_preserved': True}), flush=True)
 
 
 def client(user):
@@ -185,6 +131,13 @@ def host():
         process.stdin.flush()
         return receive(process)['allowed']
 
+    identity = run('exec', '-T', 'dc', 'samba-tool', 'user', 'show', 'alice',
+                   '--attributes=objectSid').decode()
+    matches = re.findall(r'^objectSid: (S-1-5-21-(?:[0-9]+-){3}[0-9]+)$', identity, re.MULTILINE)
+    if len(matches) != 1:
+        fail('could not resolve a unique directory SID for Alice')
+    sid = matches[0]
+    run('exec', '-T', 'files', 'python3', '/usr/local/bin/lab-live-smb', 'configure-member', sid)
     observations = {}
     for scenario in ('account-disable', 'group-removal'):
         alice = reader = None
@@ -193,6 +146,13 @@ def host():
             alice = start('alice')
             reader = start('reader')
             if scenario == 'account-disable':
+                wrong_sid = sid.rsplit('-', 1)[0] + '-500'
+                run('exec', '-T', 'files', 'python3', '/usr/local/bin/lab-live-smb',
+                    'check-mapping-refusal', wrong_sid)
+                if not probe(alice) or not probe(reader):
+                    fail('refused SMB mapping affected an existing client')
+                print('PASS: mismatched SMB directory SID preserves both active clients', flush=True)
+            if scenario == 'account-disable':
                 control('disable')
             else:
                 group('removemembers')
@@ -200,8 +160,8 @@ def host():
                 run('exec', '-T', 'files', 'net', 'cache', 'flush')
             observations[scenario + '-old-session-before-disconnect'] = probe(alice)
             result = json.loads(run('exec', '-T', 'files', 'python3',
-                                    '/usr/local/bin/lab-live-smb', 'disconnect'))
-            if not result['closed_workers'] or not result['master_preserved'] or probe(alice):
+                                    '/usr/local/bin/lab-live-smb', 'disconnect', sid, scenario))
+            if not result['closed_workers'] or result['steps']['sessions'] != 'verified' or probe(alice):
                 fail('Alice retained access after targeted worker revocation')
             if not probe(reader):
                 fail('targeted revocation interrupted the unrelated reader session')
@@ -229,8 +189,32 @@ def host():
 if __name__ == '__main__':
     if sys.argv[1] == 'host':
         host()
-    elif sys.argv[1] == 'disconnect':
-        disconnect()
+    elif sys.argv[1] == 'configure-member':
+        from offboarding import save_receipt
+        path = Path('/etc/smolofis/offboarding-member.json')
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        save_receipt(path, {'version': 1, 'domain': 'LAB', 'accounts': {'alice': sys.argv[2]}})
+    elif sys.argv[1] == 'disconnect' and sys.argv[3] in ('account-disable', 'group-removal'):
+        from offboarding import save_receipt
+        path = Path(f'/evidence/smb-{sys.argv[3]}.json')
+        request = {'domain': 'LAB', 'username': 'alice', 'sid': sys.argv[2]}
+        result = subprocess.run(
+            ['/usr/bin/python3', '-I', '/usr/local/lib/smolofis/offboarding-runner.py', 'smb-member'],
+            input=json.dumps(request), check=True, capture_output=True, text=True, timeout=25,
+        )
+        receipt = json.loads(result.stdout.splitlines()[-1])
+        save_receipt(path, receipt)
+        print(json.dumps(receipt), flush=True)
+    elif sys.argv[1] == 'check-mapping-refusal':
+        from offboarding import disconnect_smb, save_receipt
+        path = Path('/evidence/smb-mapping-refusal.json')
+        try:
+            disconnect_smb('LAB\\alice', sys.argv[2], lambda result: save_receipt(path, result))
+        except ValueError:
+            if json.loads(path.read_text())['steps'] != {'mapping': 'refused', 'sessions': 'pending'}:
+                raise
+        else:
+            fail('mismatched SMB SID was accepted')
     elif sys.argv[1] == 'client':
         client(sys.argv[2])
     else:

@@ -16,6 +16,8 @@ mod directory;
 mod enrollment;
 mod handlers;
 mod management;
+mod offboarding;
+mod offboarding_history;
 mod operations;
 mod setup;
 mod system;
@@ -139,7 +141,7 @@ async fn main() -> anyhow::Result<()> {
             transport::private_host(auth.private_transport_origin()?)?;
         }
         if management_enabled {
-            app = app.merge(management::routes());
+            app = app.merge(management::routes(admin_worker::directory_writes_enabled()));
         }
         app = app
             .merge(auth::routes())

@@ -9,10 +9,18 @@
   const history = panel.querySelector("[data-operation-history]");
   const phases = { queued: "Queued", running: "Running", succeeded: "Completed", failed: "Failed", unknown: "Result unknown" };
   const outcomes = {
+    account_disabled: "New directory sign-ins are blocked for this account.",
+    group_member_added: "The account is a member of the group.",
+    group_member_removed: "The account is no longer a member of the group.",
+    password_reset: "The directory password was reset.",
+    account_protected: "The directory account is protected or has changed.",
+    account_created: "The directory account was created.",
+    account_already_exists: "An account with that username already exists.",
+    account_rejected: "The directory rejected the account details.",
     identity_verified: "The server matches its saved identity.",
     identity_unavailable: "The saved or current identity could not be read. Ask your server administrator to inspect it.",
     identity_mismatch: "The server identity differs from its saved identity. Ask your server administrator to investigate.",
-    interrupted: "This check was interrupted. Its result is unknown; it was not run again automatically.",
+    interrupted: "The result is unknown. Inspect the affected service before submitting the operation again.",
   };
   let savedOperations = [];
   let busy = false;
@@ -30,9 +38,20 @@
     if (className) node.className = className;
     return node;
   }
+  const directoryLabels = {
+    directory_account_create: "Create account",
+    directory_account_reset: "Reset password",
+    directory_account_disable: "Disable account",
+    directory_group_add: "Add group member",
+    directory_group_remove: "Remove group member",
+  };
+  const groupKinds = ["directory_group_add", "directory_group_remove"];
+
   function valid(operation) {
     return operation && /^[a-f0-9]{64}$/i.test(operation.id)
-      && operation.kind === "machine_identity_check" && Array.isArray(operation.transitions)
+      && (operation.kind === "machine_identity_check" || (Object.hasOwn(directoryLabels, operation.kind) && /^[A-Za-z0-9_.-]{1,64}$/.test(operation.target)))
+      && (!groupKinds.includes(operation.kind) || (typeof operation.group?.name === "string" && /^[a-f0-9]{32}$/.test(operation.group.guid)))
+      && Array.isArray(operation.transitions)
       && operation.transitions.length > 0 && operation.transitions.every(t => Object.hasOwn(phases, t.phase)
         && Number.isFinite(t.timestamp_ms) && !Number.isNaN(new Date(t.timestamp_ms).getTime()))
       && (operation.outcome === null || Object.hasOwn(outcomes, operation.outcome));
@@ -46,7 +65,8 @@
       row.dataset.phase = last.phase;
       const summary = element("summary");
       const heading = element("span", undefined, "operation-summary");
-      heading.append(element("strong", "Machine identity check"));
+      const label = directoryLabels[operation.kind];
+      heading.append(element("strong", label ? `${label} · ${operation.target}` : "Machine identity check"));
       const time = element("time", new Date(last.timestamp_ms).toLocaleString());
       time.dateTime = new Date(last.timestamp_ms).toISOString();
       heading.append(time);
@@ -61,7 +81,9 @@
       const detail = element("div", undefined, "operation-detail");
       detail.append(element("p", outcomes[operation.outcome] || "This check has no confirmed result yet. Refresh history to check again."));
       const metadata = element("dl");
-      for (const [label, value] of [["Operation ID", operation.id], ["Administrator ID", operation.actor_guid || "Local administrator"]]) {
+      const items = [["Operation ID", operation.id], ["Administrator ID", operation.actor_guid || "Local administrator"]];
+      if (operation.group) items.unshift(["Office group", operation.group.name]);
+      for (const [label, value] of items) {
         const pair = element("div");
         pair.append(element("dt", label), element("dd", value));
         metadata.append(pair);

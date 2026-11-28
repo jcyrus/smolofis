@@ -148,7 +148,8 @@ boot_vm() {
   QEMU_PID=$!
 
   local deadline=$(( SECONDS + TIMEOUT ))
-  until ssh-keyscan -T 3 -p "$SSH_PORT" 127.0.0.1 2>/dev/null | grep -q .; do
+  # A single key type limits unauthenticated connections while sshd comes up.
+  until ssh-keyscan -T 5 -t ed25519 -p "$SSH_PORT" 127.0.0.1 2>/dev/null | grep -q .; do
     kill -0 "$QEMU_PID" 2>/dev/null || boot_failed "QEMU exited during boot: ${label}"
     (( SECONDS < deadline )) || boot_failed "timed out waiting for SSH: ${label}"
     sleep 3
@@ -424,6 +425,18 @@ fi
 # ---------------------------------------------------------------------------
 # Backup and restore
 # ---------------------------------------------------------------------------
+wait_coolify_migrations() {
+  local deadline=$(( SECONDS + 300 )) status
+  while true; do
+    status="$(guest "$FINAL_PASSWORD" 'timeout 20s docker exec -w /var/www/html smolofis-coolify php artisan migrate:status --no-ansi --no-interaction' 2>&1)" || status=""
+    if [[ "$status" == *Ran* && "$status" != *Pending* ]]; then
+      return
+    fi
+    (( SECONDS < deadline )) || die "Coolify database migrations did not finish before backup"
+    sleep 5
+  done
+}
+
 gitea_api() {
   guest "$FINAL_PASSWORD" "sudo sh -c '. /etc/smolofis/admin.env; curl -fsS -u \"\$SMOLOFIS_ADMIN_USER:\$GITEA_ADMIN_PASSWORD\" -H content-type:application/json $1'"
 }
@@ -436,6 +449,7 @@ wait_gitea() {
   done
 }
 
+wait_coolify_migrations
 gitea_api "-d {\\\"name\\\":\\\"keepme\\\"} http://127.0.0.1:3000/api/v1/user/repos" >/dev/null \
   || die "could not create the test repository"
 guest "$FINAL_PASSWORD" "sudo smolofis-backup run" >/dev/null || die "backup failed"
@@ -534,16 +548,44 @@ if guest "$FINAL_PASSWORD" "sudo journalctl -b --no-pager | grep -i 'ordering cy
 fi
 log "PASS  no ordering cycles at boot"
 
+runner_labels="$(guest "$FINAL_PASSWORD" "docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' smolofis-gitea-runner | sed -n 's/^GITEA_RUNNER_LABELS=//p'")"
+IFS=, read -r -a labels <<<"$runner_labels"
+actions_image=""
+for label in "${labels[@]}"; do
+  case "$label" in
+    ubuntu-latest:docker://*) actions_image="${label#ubuntu-latest:docker://}"; break ;;
+  esac
+done
+[[ "$actions_image" =~ ^[a-zA-Z0-9][a-zA-Z0-9./:@_-]*$ ]] \
+  || die "could not determine the ubuntu-latest runner image"
+# Give a cold registry pull its own deadline before timing the workflow.
+log "Preparing Gitea Actions image ${actions_image}"
+guest "$FINAL_PASSWORD" "docker image inspect '${actions_image}' >/dev/null 2>&1 || timeout --kill-after=10s 15m docker pull '${actions_image}'" \
+  || die "could not prepare Gitea Actions image ${actions_image}"
+
 workflow="$(printf '%s\n' 'on: [push]' 'jobs:' '  check:' '    runs-on: ubuntu-latest' '    steps:' '      - uses: actions/checkout@v4' '      - run: test -f README.md' | base64 -w0)"
 gitea_api "-d {\\\"name\\\":\\\"actions-test\\\",\\\"auto_init\\\":true,\\\"default_branch\\\":\\\"main\\\"} http://127.0.0.1:3000/api/v1/user/repos" >/dev/null \
   || die "could not create the Actions test repository"
 gitea_api "-d {\\\"content\\\":\\\"${workflow}\\\",\\\"message\\\":\\\"add\\\",\\\"branch\\\":\\\"main\\\"} http://127.0.0.1:3000/api/v1/repos/smolofis/actions-test/contents/.gitea/workflows/check.yml" >/dev/null \
   || die "could not add the Actions test workflow"
-deadline=$(( SECONDS + 300 ))
-until gitea_api "http://127.0.0.1:3000/api/v1/repos/smolofis/actions-test/actions/runs" | grep -q '"conclusion":"success"'; do
-  if (( SECONDS >= deadline )); then
+actions_url="http://127.0.0.1:3000/api/v1/repos/smolofis/actions-test/actions"
+# Allow time for a cold checkout of the upstream action under CPU emulation.
+deadline=$(( SECONDS + 600 ))
+while true; do
+  runs="$(gitea_api "--max-time 10 ${actions_url}/runs")" || runs=""
+  conclusion="$(printf '%s' "$runs" \
+    | python3 -c 'import json, sys; runs = json.load(sys.stdin)["workflow_runs"]; print((runs[0].get("conclusion") or "") if runs else "")')" || conclusion=""
+  [[ "$conclusion" != success ]] || break
+  if [[ -n "$conclusion" ]] || (( SECONDS >= deadline )); then
+    run_id="$(printf '%s' "$runs" | python3 -c 'import json, sys; runs = json.load(sys.stdin)["workflow_runs"]; print(runs[0]["id"] if runs else "")')" || run_id=""
+    if [[ "$run_id" =~ ^[0-9]+$ ]]; then
+      gitea_api "--max-time 10 ${actions_url}/runs/${run_id}/jobs" \
+        | python3 -c 'import json, sys; jobs = json.load(sys.stdin)["jobs"]; print(json.dumps([{k: job.get(k) for k in ("id", "status", "conclusion", "steps")} for job in jobs]))' \
+        || true
+    fi
+    guest "$FINAL_PASSWORD" "docker logs --tail 30 smolofis-gitea-runner" 2>&1 || true
     diagnose_guest
-    die "the Gitea Actions job did not succeed"
+    die "the Gitea Actions job did not succeed (${conclusion:-no conclusion before deadline})"
   fi
   sleep 5
 done
@@ -588,6 +630,15 @@ assert_administration_disabled() {
 }
 assert_administration_disabled
 
+assert_directory_services_masked() {
+  guest "$FINAL_PASSWORD" "set -e
+    for unit in samba-ad-dc smbd nmbd winbind; do
+      state=\$(systemctl is-enabled \"\$unit.service\" || true)
+      test \"\$state\" = masked
+      if systemctl is-active --quiet \"\$unit.service\"; then exit 1; fi
+    done" || die "a distribution Samba service is active or unmasked"
+}
+
 guest "$FINAL_PASSWORD" "sudo smolofis-admin timezone Asia/Ho_Chi_Minh" >/dev/null || die "could not set the time zone"
 if guest "$FINAL_PASSWORD" "sudo smolofis-admin timezone Nowhere/Invalid" >/dev/null 2>&1; then
   die "an unknown time zone was accepted"
@@ -616,6 +667,7 @@ log "PASS  old shipped images are pruned, and other images are kept"
 
 guest "$FINAL_PASSWORD" "docker run -d --name app-data-test --label coolify.managed=true --label com.docker.compose.project=app-data-test -v app-data-test:/data busybox:musl sh -c 'echo keep > /data/value; exec sleep 86400'" >/dev/null \
   || die "could not start the app data test container"
+wait_coolify_migrations
 guest "$FINAL_PASSWORD" "sudo smolofis-backup run" >/dev/null || die "backup with app data failed"
 wait_gitea
 guest "$FINAL_PASSWORD" "docker exec app-data-test true" || die "the app was not restarted after the backup"
@@ -628,6 +680,118 @@ guest "$FINAL_PASSWORD" "docker exec app-data-test cat /data/value" | grep -qx k
 guest "$FINAL_PASSWORD" "docker rm -f app-data-test && docker volume rm app-data-test" >/dev/null
 wait_ready "after restoring app data"
 log "PASS  backup and restore cover deployed apps' data"
+
+repo_dir="$(cd "$(dirname "$0")/.." && pwd)"
+wait_coolify_migrations
+guest "$FINAL_PASSWORD" 'sudo /usr/bin/python3 -I -u -' \
+  < "$repo_dir/scripts/dev/identity/verify-gitea-restore.py" || die "Gitea browser restore regression failed"
+wait_ready "after restoring Gitea browser state"
+
+# Prepare an offline test domain on the installed data filesystem before the
+# signed update. The appliance runtime stays disabled throughout this check.
+assert_directory_services_masked
+if guest "$FINAL_PASSWORD" "smolofis-admin directory-prepare" >/dev/null 2>&1; then
+  die "unprivileged offline directory preparation was accepted"
+fi
+directory_state_hash="$(guest "$FINAL_PASSWORD" "sudo bash -se" <<'EOF'
+umask 077
+plan=/etc/smolofis/directory-plan.json
+data=/var/lib/smolofis/directory
+test ! -e "$plan"
+test ! -e "$data"
+test ! -L "$data"
+before=$(sha256sum /etc/resolv.conf /etc/hosts /etc/samba/smb.conf)
+(set -o noclobber; cat > "$plan" <<'JSON'
+{"version":1,"dns_domain":"office.smolofis.test","short_domain":"SMOLOFIS","hostname":"smolofis-dc","address":"192.168.254.10","forwarder":null}
+JSON
+)
+if absent=$(smolofis-admin directory-status); then exit 1; fi
+python3 -c 'import json,sys; assert json.load(sys.stdin)["phase"] == "absent"' <<< "$absent"
+test ! -e "$data"
+prepared=$(smolofis-admin directory-prepare)
+python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["phase"] == "prepared" and not r["service_started_by_command"] and not r["dns_changed_by_command"]' <<< "$prepared"
+test "$prepared" = "$(smolofis-admin directory-prepare)"
+test "$prepared" = "$(smolofis-admin directory-status)"
+samba-tool ntacl sysvolcheck --configfile="$data/domain/etc/smb.conf" >&2
+test "$before" = "$(sha256sum /etc/resolv.conf /etc/hosts /etc/samba/smb.conf)"
+sha256sum "$data/bootstrap-state.json"
+EOF
+)" || die "packaged offline directory preparation failed"
+log "PASS  packaged offline directory preparation is repeatable and preserves host DNS and Samba configuration"
+
+assert_directory_state_preserved() {
+  assert_directory_services_masked
+  guest "$FINAL_PASSWORD" "sudo smolofis-admin directory-status && sudo samba-tool ntacl sysvolcheck --configfile=/var/lib/smolofis/directory/domain/etc/smb.conf" >/dev/null \
+    || die "prepared directory or SYSVOL ACLs are unavailable"
+  [[ "$(guest "$FINAL_PASSWORD" "sudo sha256sum /var/lib/smolofis/directory/bootstrap-state.json")" == "$directory_state_hash" ]] \
+    || die "prepared directory identity changed"
+  log "PASS  prepared directory identity and SYSVOL ACLs survive boot with Samba services masked"
+}
+
+# gitea and other services keep their normal network; use a temporary directory
+# address on a dummy interface for the live DNS and LDAPS acceptance check.
+people_work=/var/lib/smolofis/ci-people
+guest "$FINAL_PASSWORD" "sudo mkdir -m 0700 '$people_work' && sudo mkdir -m 0700 '$people_work/units'"
+tar -C "$repo_dir/config/systemd" -cf - \
+  smolofis-admin-worker.service smolofis-admin-worker.service.d \
+  smolofis-console-preview.service smolofis-console-preview.service.d \
+  | guest "$FINAL_PASSWORD" "sudo tar -xf - -C '$people_work/units'"
+guest "$FINAL_PASSWORD" "sudo install -m 0600 /dev/stdin '$people_work/check.py'" \
+  < "$repo_dir/scripts/dev/identity/verify-people-lifecycle.py"
+guest "$FINAL_PASSWORD" "sudo bash -se" <<'EOF' || die "live directory and People acceptance failed"
+umask 077
+unit=smolofis-directory.service
+tls=/etc/smolofis/directory-tls
+hostname=smolofis-dc.office.smolofis.test
+test "$(systemctl is-enabled "$unit" || true)" = disabled
+test ! -e "$tls"
+test ! -L "$tls"
+work=$(mktemp -d)
+cp /etc/hosts "$work/hosts"
+ip link add smolofis-adtest type dummy
+cleanup() {
+    systemctl stop "$unit"
+    ip link del smolofis-adtest
+    cat "$work/hosts" > /etc/hosts
+    rm -rf "$work" "$tls"
+}
+trap cleanup EXIT
+ip addr add 192.168.254.10/32 dev smolofis-adtest
+ip link set smolofis-adtest up
+printf '192.168.254.10 %s\n' "$hostname" >> /etc/hosts
+if systemctl start "$unit"; then exit 1; fi
+if systemctl is-active --quiet "$unit"; then exit 1; fi
+systemctl reset-failed "$unit"
+install -d -m 0700 "$tls"
+openssl req -new -newkey rsa:2048 -nodes -x509 -days 2 -subj '/CN=SmolOfis ISO fixture CA' \
+    -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+    -keyout "$work/ca.key" -out "$tls/ca.pem" >/dev/null 2>&1
+openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$hostname" \
+    -keyout "$tls/key.pem" -out "$work/server.csr" >/dev/null 2>&1
+printf 'subjectAltName=DNS:%s,DNS:console.iso-people.ts.net\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n' \
+    "$hostname" > "$work/extensions"
+openssl x509 -req -in "$work/server.csr" -CA "$tls/ca.pem" -CAkey "$work/ca.key" \
+    -CAserial "$work/ca.srl" -CAcreateserial -days 1 -extfile "$work/extensions" \
+    -out "$tls/cert.pem" >/dev/null 2>&1
+chmod 0600 "$tls"/*.pem
+chmod 0644 "$tls/key.pem"
+if systemctl start "$unit"; then exit 1; fi
+chmod 0600 "$tls/key.pem"
+systemctl reset-failed "$unit"
+if ! systemctl start "$unit"; then
+    systemctl status --no-pager "$unit" >&2 || true
+    journalctl --boot --no-pager --unit "$unit" --lines=60 >&2 || true
+    exit 1
+fi
+systemctl is-active --quiet "$unit"
+/usr/bin/python3 -I /var/lib/smolofis/ci-people/check.py prepare "$tls"
+systemctl stop "$unit"
+if systemctl is-active --quiet "$unit"; then exit 1; fi
+EOF
+assert_directory_services_masked
+log "PASS  office directory requires trusted TLS material and serves verified LDAPS and DNS when explicitly started"
+
+assert_administration_disabled
 
 # A locked synthetic enrollment exercises persistent schema-v2 receipts and
 # archived/checkpoint-only history without configuring directory access or enabling the console.
@@ -688,8 +852,11 @@ guest "$FINAL_PASSWORD" "sudo bash -s recover-journal" \
   < "$(dirname "$0")/dev/identity/verify-audit-lifecycle.sh" \
   || die "operation journal recovery/execution failed after signed update"
 log "PASS  operation journal recovers interrupted work and completes fresh identity check"
+guest "$FINAL_PASSWORD" "sudo /usr/bin/python3 -I '$people_work/check.py' recover" \
+  || die "People operation journal recovery failed after signed update"
 assert_administration_disabled
 assert_setup_check_blocked
+assert_directory_state_preserved
 
 
 guest "$FINAL_PASSWORD" "$APPLY" >/dev/null || die "second smolofis-update apply failed"
@@ -710,8 +877,12 @@ guest "$FINAL_PASSWORD" "sudo bash -s verify" \
   < "$(dirname "$0")/dev/identity/verify-audit-lifecycle.sh" \
   || die "audit history or enrollment changed across rollback"
 log "PASS  audit/checkpoint history and locked schema-v2 enrollment survive rollback"
+guest "$FINAL_PASSWORD" "sudo /usr/bin/python3 -I '$people_work/check.py' verify" \
+  || die "People operation history did not survive fallback"
 assert_administration_disabled
 assert_setup_check_blocked
+assert_directory_state_preserved
+
 
 support_rc=0
 support_output="$(guest "$FINAL_PASSWORD" "sudo smolofis-support" 2>&1)" || support_rc=$?

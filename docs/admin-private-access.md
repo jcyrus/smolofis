@@ -327,3 +327,9 @@ This disables automatic tailnet DNS consumption on the server; client devices
 may continue using MagicDNS. Roll back the preference with
 `sudo tailscale set --accept-dns=true` only after selecting a working resolver
 integration. See [Tailscale DNS configuration](https://tailscale.com/docs/reference/faq/dns-resolv-conf).
+
+Production dev.80 reboot follow-up: the unjoined node reset its live DNS
+preference despite a persistent Tailscale state directory. Reapplied
+`accept-dns=false`; dev.80's installed connection/autoconnect helper explicitly
+supplies it. Connected DNS behavior and persistence still require enrollment
+acceptance. This does not block the administration-disabled dev.80 rollout.

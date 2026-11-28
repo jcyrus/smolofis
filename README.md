@@ -120,6 +120,8 @@ sudo smolofis-backup list               # show backups
 sudo smolofis-backup restore <name> --yes
 ```
 
+Restore signs all Gitea browser users out before bringing the restored service online. The data partition needs enough free space to unpack the backup alongside the current Gitea data. The appliance supports the bundled Gitea SQLite database with memory sessions or file sessions at the bundled path. A backup with an unsupported Gitea session layout is refused before the running stack is changed.
+
 Backups live on the same disk, so a disk failure takes them too. To keep a copy elsewhere, put the target in `/etc/smolofis/backup.env` and authorize the appliance's key on it:
 
 ```bash

@@ -1,0 +1,374 @@
+"""Installed-image fixture for People writes and A/B journal compatibility."""
+from contextlib import ExitStack
+import http.client
+import http.cookies
+import http.server
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import secrets
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+
+import ldb
+from samba.auth import system_session
+from samba.dcerpc import security
+from samba.ndr import ndr_unpack
+from samba.param import LoadParm
+from samba.samdb import SamDB
+
+WORK = Path('/var/lib/smolofis/ci-people')
+JOURNAL = WORK / 'operations'
+PANEL = '/usr/local/bin/smolofis-panel'
+CONFIG = Path('/etc/smolofis')
+DOMAIN = Path('/var/lib/smolofis/directory/domain')
+CONSOLE = 'console.iso-people.ts.net'
+ORIGIN = 'https://' + CONSOLE
+DIRECTORY_HOST = 'smolofis-dc.office.smolofis.test'
+TARGET = 'iso-people-office'
+OWNER = 'iso-people-owner'
+READER = 'iso-people-reader'
+ADMIN_GROUP = 'ISO People Administrators'
+OFFICE_GROUP = 'ISO People Office'
+UNAPPROVED_GROUP = 'ISO People Unapproved'
+UNITS = ('smolofis-admin-worker.service', 'smolofis-console-preview.service')
+
+
+def run(*args, **kwargs):
+    return subprocess.run(args, check=True, stdout=subprocess.PIPE, timeout=45, **kwargs).stdout
+
+
+def systemctl(*args):
+    return run('systemctl', *args)
+
+
+def change_pause(action, container):
+    result = subprocess.run(
+        ['docker', action, container], capture_output=True, timeout=45,
+    )
+    if result.returncode and f'No such container: {container}'.encode() in result.stderr:
+        return False
+    if result.returncode:
+        sys.stderr.buffer.write(result.stderr)
+    result.check_returncode()
+    return True
+
+
+def write_json(path, data, mode=0o600):
+    with path.open('x') as stream:
+        json.dump(data, stream)
+    path.chmod(mode)
+
+
+def samdb():
+    params = LoadParm()
+    params.load(str(DOMAIN / 'etc/smb.conf'))
+    return SamDB(url=str(DOMAIN / 'private/sam.ldb'), session_info=system_session(), lp=params)
+
+
+def entry(db, name):
+    results = db.search(base=db.domain_dn(), scope=ldb.SCOPE_SUBTREE,
+                        expression=f'(sAMAccountName={ldb.binary_encode(name)})',
+                        attrs=['objectGUID', 'objectSid', 'member', 'userAccountControl'])
+    assert len(results) == 1, name
+    return results[0]
+
+
+def guid(record):
+    return bytes(record['objectGUID'][0]).hex()
+
+
+def member(db):
+    target = entry(db, TARGET).dn
+    return target in [ldb.Dn(db, dn.decode()) for dn in entry(db, OFFICE_GROUP).get('member', [])]
+
+
+class Proxy(http.server.BaseHTTPRequestHandler):
+    def forward(self):
+        backend = http.client.HTTPConnection('127.0.0.1', 8091, timeout=20)
+        try:
+            body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+            headers = dict(self.headers)
+            headers.pop('Connection', None)
+            backend.request(self.command, self.path, body, headers)
+            response = backend.getresponse()
+            body = response.read()
+        except OSError:
+            self.send_error(502)
+            return
+        finally:
+            backend.close()
+        self.send_response(response.status)
+        for name, value in response.getheaders():
+            if name.lower() not in ('connection', 'content-length', 'transfer-encoding'):
+                self.send_header(name, value)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = forward
+
+    def log_message(self, *_):
+        pass
+
+
+class LocalHttps(http.client.HTTPSConnection):
+    def connect(self):
+        sock = socket.create_connection(('127.0.0.1', 18443), timeout=self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+def read_cookie(headers, name):
+    cookies = http.cookies.SimpleCookie()
+    for header in headers.get_all('Set-Cookie', []):
+        cookies.load(header)
+    return cookies[name]
+
+
+def exercise(db, tls, passwords, uid):
+    context = ssl.create_default_context(cafile=str(tls / 'ca.pem'))
+    server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_context.load_cert_chain(tls / 'cert.pem', tls / 'key.pem')
+    session = ''
+
+    def request(path, *, fields=None, account=None, origin=ORIGIN):
+        headers = {'Origin': origin}
+        if session:
+            headers['Cookie'] = session
+        data = None
+        if fields is not None:
+            headers['Cookie'] = 'smolofis_login=' + fields['csrf']
+            headers['Content-Type'] = 'application/x-www-form-urlencoded'
+            data = urllib.parse.urlencode(fields)
+        if account is not None:
+            headers['Content-Type'] = 'application/json'
+            data = json.dumps(account)
+        client = LocalHttps(CONSOLE, timeout=25, context=context)
+        try:
+            client.request('POST' if data is not None else 'GET', path, data, headers)
+            response = client.getresponse()
+            return response.status, response.read(), response.headers
+        finally:
+            client.close()
+
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 18443), Proxy) as proxy:
+        proxy.socket = server_context.wrap_socket(proxy.socket, server_side=True)
+        thread = threading.Thread(target=proxy.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for _ in range(40):
+                if request('/healthz')[0] == 200:
+                    break
+                time.sleep(0.25)
+            else:
+                raise AssertionError('Packaged preview did not become ready')
+            assert request('/api/operations')[0] == 401
+            status, _, headers = request('/auth/login')
+            assert status == 200
+            csrf = read_cookie(headers, 'smolofis_login').value
+            status, _, headers = request('/auth/login', fields={
+                'username': OWNER, 'password': passwords[OWNER], 'csrf': csrf,
+            })
+            assert status == 303
+            cookie = read_cookie(headers, 'smolofis_session')
+            assert cookie['secure'] and cookie['httponly']
+            session = 'smolofis_session=' + cookie.value
+            status, html, _ = request('/console/people')
+            assert status == 200
+            csrf = re.search(rb'data-csrf="([a-f0-9]+)"', html).group(1).decode()
+            actor = guid(entry(db, OWNER))
+
+            def change(action, payload, outcome):
+                status, body, _ = request('/api/operations/' + action,
+                                          account={'csrf': csrf, 'account': payload})
+                assert status == 201, (action, status)
+                result = json.loads(body)
+                duration_ms = (result['transitions'][-1]['timestamp_ms']
+                               - result['transitions'][1]['timestamp_ms'])
+                group_name = payload.get('group', {}).get('name')
+                assert result['outcome'] == outcome, (
+                    action, group_name, outcome, result['outcome'], duration_ms,
+                )
+                assert result['actor_guid'] == actor and result['requester_uid'] == uid
+                assert result['target'] == TARGET
+                assert result['transitions'][-1]['phase'] == (
+                    'failed' if outcome == 'account_protected' else 'succeeded')
+                return result
+
+            create = {'username': TARGET, 'password': passwords[TARGET]}
+            assert request('/api/operations/account-create', account={'csrf': csrf, 'account': create},
+                           origin='https://other.invalid')[0] == 403
+            completed = [change('account-create', create, 'account_created')]
+            target = {'username': TARGET, 'guid': guid(entry(db, TARGET))}
+            group = {'guid': guid(entry(db, OFFICE_GROUP)), 'name': OFFICE_GROUP}
+            status, html, _ = request('/console/people')
+            assert status == 200
+            assert b'Edit group membership' in html and group['guid'].encode() in html
+            assert target['guid'].encode() in html
+            choices = re.search(rb'id="membership-group".*?</select>', html, re.DOTALL).group()
+            for name in (ADMIN_GROUP, UNAPPROVED_GROUP):
+                protected = {'guid': guid(entry(db, name)), 'name': name}
+                assert protected['guid'].encode() not in choices
+                completed.append(change('group-add', {**target, 'group': protected}, 'account_protected'))
+            membership = {**target, 'group': group}
+            added = change('group-add', membership, 'group_member_added')
+            assert added['group'] == group and member(db)
+            completed.append(added)
+            completed.append(change('account-reset', {**target, 'password': passwords['reset']}, 'password_reset'))
+            completed.append(change('group-remove', membership, 'group_member_removed'))
+            assert not member(db)
+            # Keep the target enabled so a replay of the unfinished add would
+            # change Samba. Disablement still runs against a second account.
+            disabled = TARGET + '-disabled'
+            db.newuser(disabled, passwords['reset'], description='SmolOfis-managed office account')
+            disabled_account = {'username': disabled, 'guid': guid(entry(db, disabled))}
+            probe = ('/usr/bin/python3', '-I', '/usr/local/lib/smolofis/directory-bootstrap.py',
+                     'offboarding-check')
+            probe_body = json.dumps(disabled_account).encode()
+            assert subprocess.run(probe, input=probe_body, capture_output=True, timeout=45).returncode == 1
+            status, body, _ = request('/api/operations/account-disable', account={
+                'csrf': csrf, 'account': disabled_account,
+            })
+            assert status == 201
+            result = json.loads(body)
+            assert result['outcome'] == 'account_disabled'
+            assert entry(db, disabled)['userAccountControl'][0] == b'514'
+            identity = json.loads(run(*probe, input=probe_body))
+            sid = str(ndr_unpack(security.dom_sid, entry(db, disabled)['objectSid'][0]))
+            short_domain = json.loads((CONFIG / 'directory-plan.json').read_text())['short_domain']
+            assert identity == {'sid': sid, 'domain': short_domain}
+            offboarding = json.loads(run(PANEL, '--operation-offboarding-status', str(JOURNAL), result['id']))
+            assert offboarding == {'version': 1, 'directory_operation': result['id'], 'state': 'not_started'}
+            print('PASS: installed offboarding guard rejects an enabled account and verifies the disabled GUID and SID')
+            completed.append(result)
+            status, body, _ = request('/api/operations')
+            assert status == 200 and json.loads(body)['operations'] == completed
+            assert all(password.encode() not in body for password in passwords.values())
+            return completed, added
+        finally:
+            proxy.shutdown()
+            thread.join()
+
+
+def prepare(tls):
+    account = pwd.getpwnam('smolofis-panel')
+    config = CONFIG / 'panel-auth.json'
+    enrollment = CONFIG / 'panel-enrollment.json'
+    reader = CONFIG / 'ci-people-reader-password'
+    ca = CONFIG / 'ci-people-ca.pem'
+    policy = CONFIG / 'managed-groups.json'
+    worker_env = CONFIG / 'ci-people-worker.env'
+    runtime = Path('/run/systemd/system')
+    for path in (config, enrollment, reader, ca, policy, worker_env, JOURNAL):
+        assert not os.path.lexists(path), path
+    for unit in UNITS:
+        assert not os.path.lexists(runtime / unit)
+        assert not os.path.lexists(runtime / (unit + '.d'))
+        assert not os.path.lexists(Path('/etc/systemd/system') / unit)
+    db = samdb()
+    passwords = {name: 'Aa1!' + secrets.token_urlsafe(27) for name in (OWNER, READER, TARGET, 'reset')}
+    db.newuser(OWNER, passwords[OWNER])
+    db.newuser(READER, passwords[READER])
+    for group in (OFFICE_GROUP, ADMIN_GROUP, UNAPPROVED_GROUP):
+        db.newgroup(group)
+    db.add_remove_group_members(ADMIN_GROUP, [OWNER], True)
+    base = str(db.domain_dn())
+    start_attempted = False
+
+    try:
+        shutil.copyfile(tls / 'ca.pem', ca)
+        ca.chmod(0o644)
+        reader.write_text(passwords[READER] + '\n')
+        os.chown(reader, 0, account.pw_gid)
+        reader.chmod(0o640)
+        write_json(policy, [guid(entry(db, OFFICE_GROUP)), guid(entry(db, ADMIN_GROUP))], 0o644)
+        write_json(config, {'origin': ORIGIN, 'directory': {
+            'url': 'ldaps://' + DIRECTORY_HOST, 'realm': 'OFFICE.SMOLOFIS.TEST', 'base_dn': base,
+            'admin_group_dn': str(entry(db, ADMIN_GROUP).dn), 'reader_dn': str(entry(db, READER).dn),
+            'ca_file': str(ca), 'reader_password_file': str(reader),
+        }}, 0o644)
+        run('smolofis-admin', 'console-enroll', OWNER, input=passwords[OWNER].encode())
+        run(PANEL, '--operation-init', str(JOURNAL))
+        worker_env.write_text(f'PANEL_UID={account.pw_uid}\n')
+        for unit in UNITS:
+            source = (WORK / 'units' / unit).read_text()
+            (runtime / unit).write_text(source.replace('/etc/smolofis/admin-worker.env', str(worker_env)))
+            overrides = runtime / (unit + '.d')
+            overrides.mkdir()
+            for name in ('journal', 'management', 'directory-writes'):
+                source = WORK / 'units' / (unit + '.d') / (name + '.conf')
+                if source.is_file():
+                    (overrides / source.name).write_text(
+                        source.read_text().replace('/var/lib/smolofis/operations', str(JOURNAL)))
+        systemctl('daemon-reload')
+        start_attempted = True
+        systemctl('start', *UNITS)
+        completed, added = exercise(db, tls, passwords, account.pw_uid)
+    finally:
+        if start_attempted:
+            systemctl('stop', *UNITS)
+        for unit in UNITS:
+            (runtime / unit).unlink(missing_ok=True)
+            overrides = runtime / (unit + '.d')
+            if overrides.exists():
+                shutil.rmtree(overrides)
+        systemctl('daemon-reload')
+        for path in (config, enrollment, reader, ca, policy, worker_env):
+            path.unlink(missing_ok=True)
+
+    journal_file = JOURNAL / 'journal.json'
+    journal = json.loads(journal_file.read_text())
+    assert journal['operations'] == completed
+    interrupted = dict(added, id=secrets.token_hex(32), outcome=None, transitions=added['transitions'][:2])
+    journal['operations'].append(interrupted)
+    with journal_file.open('w') as stream:
+        json.dump(journal, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    write_json(WORK / 'expected.json', {'completed': completed, 'interrupted': interrupted})
+    print('PASS: installed People page and authenticated HTTPS operations reached the real worker and Samba')
+
+
+def verify(recover):
+    expected = json.loads((WORK / 'expected.json').read_text())
+    interrupted = expected['interrupted']
+    before = json.loads(run(PANEL, '--operation-list', str(JOURNAL)))['operations']
+    assert before[:-1] == expected['completed']
+    if recover:
+        assert before[-1] == interrupted
+        assert json.loads(run(PANEL, '--operation-recover', str(JOURNAL)))['recovered'] == 1
+    after = json.loads(run(PANEL, '--operation-list', str(JOURNAL)))['operations']
+    assert after[:-1] == expected['completed']
+    job = after[-1]
+    assert job['outcome'] == 'interrupted' and job['transitions'][-1]['phase'] == 'unknown'
+    assert dict(job, outcome=None, transitions=job['transitions'][:-1]) == interrupted
+    assert not member(samdb()), 'Recovery replayed a directory write'
+    assert json.loads(run(PANEL, '--operation-recover', str(JOURNAL)))['recovered'] == 0
+    print('PASS: People results preserved and interrupted membership recovered without replay')
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    assert os.geteuid() == 0 and run('systemd-detect-virt', '--vm').strip() in (b'qemu', b'kvm')
+    assert WORK.is_dir() and not WORK.is_symlink() and WORK.stat().st_uid == 0
+    if len(sys.argv) == 3 and sys.argv[1] == 'prepare':
+        # Leave the directory and panel running under their packaged timeouts.
+        # The installer exercises the application containers in separate stages.
+        containers = run('docker', 'ps', '--quiet', '--filter', 'status=running').decode().split()
+        with ExitStack() as resume:
+            for container in containers:
+                if change_pause('pause', container):
+                    resume.callback(change_pause, 'unpause', container)
+            prepare(Path(sys.argv[2]))
+    elif sys.argv[1:] in (['recover'], ['verify']):
+        verify(recover=sys.argv[1] == 'recover')
+    else:
+        raise SystemExit('usage: verify-people-lifecycle.py prepare TLS-DIR | recover | verify')

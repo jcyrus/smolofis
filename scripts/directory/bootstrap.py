@@ -13,9 +13,13 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
+import ssl
 import stat
 import subprocess
 import sys
+import time
+from urllib.parse import urlsplit
 import uuid
 
 sys.dont_write_bytecode = True
@@ -24,6 +28,9 @@ BASE = ROOT / 'directory'
 PLAN = Path('/etc/smolofis/directory-plan.json')
 STATE = BASE / 'bootstrap-state.json'
 LOCK = ROOT / '.directory-bootstrap.lock'
+TLS = Path('/etc/smolofis/directory-tls')
+MANAGED_ACCOUNT = 'SmolOfis-managed office account'
+MANAGED_GROUPS = Path('/etc/smolofis/managed-groups.json')
 PRIVATE_NETWORKS = tuple(ipaddress.IPv4Network(value) for value in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'))
 
 
@@ -263,9 +270,267 @@ def summary(state):
             'service_started_by_command': False, 'dns_changed_by_command': False}
 
 
+def check_runtime(plan):
+    from samba.param import LoadParm
+
+    samba_api()
+    with lock(create=False):
+        require(status_unlocked(plan)['phase'] == 'prepared', 'Prepare the office directory first')
+    config = BASE / 'domain/etc/smb.conf'
+    trusted(config)
+    settings = LoadParm()
+    settings.load(str(config))
+    require(settings.get('bind interfaces only')
+            and set(settings.get('interfaces')) == {'lo', plan['address'] + '/32'}
+            and settings.get('server role') == 'active directory domain controller',
+            'Directory configuration differs from the prepared service policy')
+
+    addresses = subprocess.run(['/usr/sbin/ip', '-j', '-4', 'addr', 'show', 'up', 'scope', 'global'],
+                               capture_output=True, check=True, timeout=5)
+    matches = [address for interface in json.loads(addresses.stdout) for address in interface['addr_info']
+               if address['local'] == plan['address']]
+    require(len(matches) == 1, 'The planned directory address must be assigned to one active interface')
+
+    trusted(TLS, directory=True, private=True)
+    for name in ('ca.pem', 'cert.pem', 'key.pem'):
+        trusted(TLS / name, private=True)
+    name = f"{plan['hostname']}.{plan['dns_domain']}"
+    subprocess.run(['/usr/bin/openssl', 'verify', '-x509_strict', '-no-CApath', '-no-CAstore', '-CAfile', str(TLS / 'ca.pem'),
+                    '-purpose', 'sslserver', '-verify_hostname', name, str(TLS / 'cert.pem')],
+                   capture_output=True, check=True, timeout=5)
+    # Loading the pair also checks that the unencrypted key matches the leaf.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(TLS / 'cert.pem', TLS / 'key.pem', password='')
+
+
+def probe_runtime(plan):
+    import dns.exception
+    import dns.message
+    import dns.query
+    import dns.rdatatype
+
+    name = f"{plan['hostname']}.{plan['dns_domain']}"
+    context = ssl.create_default_context(cafile=str(TLS / 'ca.pem'))
+    context.hostname_checks_common_name = False
+    service_request = dns.message.make_query(f"_ldap._tcp.{plan['dns_domain']}.", 'SRV')
+    address_request = dns.message.make_query(name + '.', 'A')
+    deadline = time.monotonic() + 90
+    step = 'LDAPS'
+    failure = ''
+    while time.monotonic() < deadline:
+        try:
+            step = 'LDAPS'
+            with socket.create_connection((plan['address'], 636), timeout=2) as connection:
+                with context.wrap_socket(connection, server_hostname=name):
+                    pass
+            step = 'DNS'
+            for query in (dns.query.udp, dns.query.tcp):
+                service = query(service_request, plan['address'], timeout=2)
+                require(any(record.port == 389 and record.target.to_text().lower() == name + '.'
+                            for data in service.answer if data.rdtype == dns.rdatatype.SRV for record in data),
+                        'Directory DNS is missing its LDAP service record')
+                address = query(address_request, plan['address'], timeout=2)
+                require({record.address for data in address.answer if data.rdtype == dns.rdatatype.A for record in data}
+                        == {plan['address']}, 'Directory DNS advertises an unexpected address')
+            return 0
+        except ssl.SSLCertVerificationError as error:
+            failure = error.verify_message
+            time.sleep(1)
+        except (OSError, ValueError, dns.exception.DNSException) as error:
+            failure = type(error).__name__
+            time.sleep(1)
+    print(f'Directory {step} did not become ready at the planned address ({failure}).', file=sys.stderr)
+    return 1
+
+
+def offboarding_identity(domain, username, guid, domain_sid, short_domain):
+    import ldb
+    from samba.dcerpc import security
+    from samba.ndr import ndr_unpack
+
+    guid_filter = ldb.binary_encode(bytes.fromhex(guid))
+    entries = domain.search(
+        base=domain.domain_dn(), scope=ldb.SCOPE_SUBTREE,
+        expression=f'(&(objectClass=user)(objectGUID={guid_filter}))',
+        attrs=['sAMAccountName', 'userAccountControl', 'objectSid', 'description'],
+    )
+    require(len(entries) == 1, 'Directory target no longer exists')
+    entry = entries[0]
+    require(list(entry.get('sAMAccountName', [])) == [username.encode()]
+            and list(entry.get('userAccountControl', [])) == [b'514']
+            and list(entry.get('description', [])) == [MANAGED_ACCOUNT.encode()],
+            'Directory target is no longer the disabled managed account')
+    sid = str(ndr_unpack(security.dom_sid, entry['objectSid'][0]))
+    actual_domain_sid, rid = sid.rsplit('-', 1)
+    require(actual_domain_sid == domain_sid and int(rid) >= 1000,
+            'Directory target has an unexpected SID')
+    return {'sid': sid, 'domain': short_domain}
+
+
+def change_account(plan, action):
+    import ldb
+    from samba.auth import system_session
+    from samba.param import LoadParm
+    from samba.samdb import SamDB
+
+    body = sys.stdin.buffer.read(1025)
+    require(len(body) <= 1024, 'Account request too large')
+    request = json.loads(body, object_pairs_hook=unique_object)
+    creates = action == 'account-create'
+    group_change = action in ('group-add', 'group-remove')
+    fields = {'username'}
+    if not group_change and action not in ('account-disable', 'offboarding-check'):
+        fields.add('password')
+    if group_change:
+        fields.add('group')
+    if not creates:
+        fields.add('guid')
+    require(isinstance(request, dict) and set(request) == fields, 'Invalid account request')
+    username, password = request['username'], request.get('password')
+    require(isinstance(username, str) and re.fullmatch('[A-Za-z0-9_.-]{1,64}', username), 'Invalid account name')
+    if 'password' in fields:
+        require(isinstance(password, str) and 0 < len(password.encode()) <= 128
+                and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in password), 'Invalid password')
+    if not creates:
+        require(isinstance(request['guid'], str) and re.fullmatch('[a-fA-F0-9]{32}', request['guid']), 'Invalid account GUID')
+    group = request.get('group')
+    if group_change:
+        require(isinstance(group, dict) and set(group) == {'guid', 'name'}
+                and isinstance(group['guid'], str) and re.fullmatch('[a-fA-F0-9]{32}', group['guid'])
+                and isinstance(group['name'], str) and 0 < len(group['name'].encode()) <= 128
+                and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in group['name']), 'Invalid group target')
+    directory = read_json(Path('/etc/smolofis/panel-auth.json'))['directory']
+    endpoint = urlsplit(directory['url'])
+    require(directory['realm'].upper() == plan['dns_domain'].upper()
+            and endpoint.scheme == 'ldaps' and endpoint.port in (None, 636)
+            and endpoint.hostname == f"{plan['hostname']}.{plan['dns_domain']}",
+            'Console directory must be the local office domain')
+    subprocess.run(['/usr/bin/systemctl', 'is-active', '--quiet', 'smolofis-directory.service'], check=True, timeout=2)
+    samba_api()
+    with lock(create=False):
+        state = status_unlocked(plan)
+        require(state['phase'] == 'prepared', 'Prepare the directory first')
+        config = BASE / 'domain/etc/smb.conf'
+        database = BASE / 'domain/private/sam.ldb'
+        trusted(config)
+        trusted(database)
+        settings = LoadParm()
+        settings.load(str(config))
+        domain = SamDB(url=str(database), session_info=system_session(), lp=settings)
+        require(str(domain.get_domain_sid()) == state['domain_sid'], 'Wrong directory database')
+        if action == 'offboarding-check':
+            print(json.dumps(offboarding_identity(domain, username, request['guid'],
+                                                   state['domain_sid'], plan['short_domain'])))
+            return 0
+        try:
+            if not creates:
+                return change_managed_account(domain, directory, request['guid'], username, password, action, group)
+            if domain.search(base=domain.domain_dn(), scope=ldb.SCOPE_SUBTREE,
+                             expression=f'(sAMAccountName={ldb.binary_encode(username)})', attrs=['1.1']):
+                return 3
+            domain.newuser(username, password, description=MANAGED_ACCOUNT)
+        except ldb.LdbError as error:
+            if creates and error.args[0] == ldb.ERR_ENTRY_ALREADY_EXISTS:
+                return 3
+            if error.args[0] == ldb.ERR_CONSTRAINT_VIOLATION:
+                return 4
+            raise
+    return 0
+
+
+def managed_group_ids():
+    try:
+        values = read_json(MANAGED_GROUPS, limit=4096)
+    except FileNotFoundError:
+        return set()
+    require(isinstance(values, list) and len(values) <= 64
+            and all(isinstance(value, str) and re.fullmatch('[a-f0-9]{32}', value) for value in values)
+            and len(set(values)) == len(values), 'Invalid managed group policy')
+    return set(values)
+
+
+def ordinary_group(domain, entry, allowed, console_admin_dn):
+    import ldb
+    from samba.dcerpc import security
+    from samba.ndr import ndr_unpack
+    sid = str(ndr_unpack(security.dom_sid, entry['objectSid'][0]))
+    domain_sid, rid = sid.rsplit('-', 1)
+    return (bytes(entry['objectGUID'][0]).hex() in allowed
+            and domain_sid == str(domain.get_domain_sid()) and int(rid) >= 1000
+            and entry.dn != ldb.Dn(domain, console_admin_dn)
+            and list(entry.get('groupType', [])) == [b'-2147483646']
+            and not any(entry.get(attr) for attr in ('memberOf', 'adminCount', 'sIDHistory'))
+            and not any(attr.lower().startswith('memberof;') for attr in entry.keys())
+            and list(entry.get('isCriticalSystemObject', [])) != [b'TRUE'])
+
+
+def change_managed_account(domain, directory, guid, username, password, action, group):
+    import ldb
+    from samba import dsdb
+    from samba.dcerpc import security
+    from samba.ndr import ndr_unpack
+
+    selector = f'(&(objectClass=user)(objectGUID={ldb.binary_encode(bytes.fromhex(guid))}))'
+    domain.transaction_start()
+    try:
+        entries = domain.search(base=domain.domain_dn(), scope=ldb.SCOPE_SUBTREE,
+                                expression=selector, attrs=['sAMAccountName', 'description', 'objectSid',
+                                    'userAccountControl', 'primaryGroupID', 'memberOf', 'adminCount',
+                                    'sIDHistory', 'servicePrincipalName', 'isCriticalSystemObject'])
+        entry = entries[0] if len(entries) == 1 else None
+        users = ldb.Dn(domain, str(domain.get_wellknown_dn(domain.get_default_basedn(), dsdb.DS_GUID_USERS_CONTAINER)))
+        allowed_flags = ([b'512'], [b'514']) if action == 'account-disable' else ([b'512'],)
+        if (entry is None or entry.dn.parent() != users or entry.dn == ldb.Dn(domain, directory['reader_dn'])
+                or list(entry.get('sAMAccountName', [])) != [username.encode()]
+                or list(entry.get('description', [])) != [MANAGED_ACCOUNT.encode()]
+                or list(entry.get('userAccountControl', [])) not in allowed_flags
+                or list(entry.get('primaryGroupID', [])) != [b'513']
+                or any(entry.get(name) for name in ('adminCount', 'sIDHistory', 'servicePrincipalName'))
+                or any(attr.lower().startswith('memberof;') for attr in entry.keys())
+                or list(entry.get('isCriticalSystemObject', [])) == [b'TRUE']
+                or int(str(ndr_unpack(security.dom_sid, entry['objectSid'][0])).rsplit('-', 1)[1]) < 1000):
+            domain.transaction_cancel()
+            return 5
+        direct_groups = [ldb.Dn(domain, value.decode()) for value in entry.get('memberOf', [])]
+        if direct_groups or group is not None:
+            allowed = managed_group_ids()
+            attrs = ['sAMAccountName', 'objectGUID', 'objectSid', 'groupType', 'memberOf',
+                     'adminCount', 'sIDHistory', 'isCriticalSystemObject']
+            for dn in direct_groups:
+                matches = domain.search(base=dn, scope=ldb.SCOPE_BASE, expression='(objectClass=group)', attrs=attrs)
+                if len(matches) != 1 or not ordinary_group(domain, matches[0], allowed, directory['admin_group_dn']):
+                    domain.transaction_cancel()
+                    return 5
+            if group is not None:
+                guid_filter = ldb.binary_encode(bytes.fromhex(group['guid']))
+                matches = domain.search(base=domain.domain_dn(), scope=ldb.SCOPE_SUBTREE,
+                                        expression=f'(&(objectClass=group)(objectGUID={guid_filter}))', attrs=attrs)
+                if (len(matches) != 1 or not ordinary_group(domain, matches[0], allowed, directory['admin_group_dn'])
+                        or list(matches[0].get('sAMAccountName', [])) != [group['name'].encode()]):
+                    domain.transaction_cancel()
+                    return 5
+                group_dn = matches[0].dn
+                adding = action == 'group-add'
+                if adding != (group_dn in direct_groups):
+                    change = ldb.Message()
+                    change.dn = group_dn
+                    flags = ldb.FLAG_MOD_ADD if adding else ldb.FLAG_MOD_DELETE
+                    change['member'] = ldb.MessageElement([str(entry.dn)], flags, 'member')
+                    domain.modify(change)
+        if action == 'account-disable':
+            domain.disable_account(selector)
+        elif action == 'account-reset':
+            domain.setpassword(selector, password, False)
+    except Exception:
+        domain.transaction_cancel()
+        raise
+    domain.transaction_commit()
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('prepare', 'status'))
+    parser.add_argument('command', choices=('prepare', 'status', 'runtime-check', 'runtime-probe', 'account-create', 'account-reset', 'account-disable', 'group-add', 'group-remove', 'offboarding-check'))
     args = parser.parse_args()
     require(os.geteuid() == 0, 'Local root access required')
     os.umask(0o077)
@@ -274,6 +539,13 @@ def main():
     filesystem = subprocess.run(['/usr/bin/findmnt', '-n', '-o', 'FSTYPE', '--mountpoint', str(ROOT)], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
     require(filesystem in ('ext4', 'xfs', 'btrfs'), 'Validated native ACL-capable data filesystem required')
     plan = validate_plan(read_json(PLAN))
+    if args.command in ('account-create', 'account-reset', 'account-disable', 'group-add', 'group-remove', 'offboarding-check'):
+        return change_account(plan, args.command)
+    if args.command == 'runtime-check':
+        check_runtime(plan)
+        return 0
+    if args.command == 'runtime-probe':
+        return probe_runtime(plan)
     if args.command == 'prepare':
         state = prepare(plan)
     elif not BASE.exists() and not BASE.is_symlink():
@@ -290,5 +562,8 @@ if __name__ == '__main__':
     try:
         raise SystemExit(main())
     except Exception:
-        print('Directory bootstrap refused or incomplete; inspect protected setup state and prerequisites.', file=sys.stderr)
+        if len(sys.argv) == 2 and sys.argv[1] in ('runtime-check', 'runtime-probe'):
+            print('Directory runtime check failed; inspect the prepared state, address, DNS and LDAPS material.', file=sys.stderr)
+        else:
+            print('Directory bootstrap refused or incomplete; inspect protected setup state and prerequisites.', file=sys.stderr)
         raise SystemExit(1)

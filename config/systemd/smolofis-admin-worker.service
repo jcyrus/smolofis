@@ -1,6 +1,6 @@
 # Experimental: not installed or enabled by build-image.sh.
 # Requires a root-owned /etc/smolofis/admin-worker.env containing PANEL_UID=<numeric
-# uid of smolofis-panel>. No account or service mutation operations exist yet.
+# uid of smolofis-panel>. Optional drop-ins enable the journal and account changes.
 [Unit]
 Description=SmolOfis administration protocol worker (experimental)
 After=local-fs.target

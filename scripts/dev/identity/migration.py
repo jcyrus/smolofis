@@ -15,6 +15,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from offboarding import gitea_account, revoke_gitea, save_receipt
+
 
 BASE = 'http://git:3000'
 run_suffix = secrets.token_hex(6)
@@ -328,20 +330,46 @@ def main():
         for name, value in observations.items():
             print(f'OBSERVED: {name}={value}', flush=True)
 
-        # Gitea must be fenced independently while directory authentication is down.
-        api('/admin/users/' + USER, 'PATCH', {
-            'source_id': source_id, 'login_name': DIRECTORY_USER,
-            'email': existing['email'], 'prohibit_login': True,
-        })
+        target = (identity['id'], USER, source_id, DIRECTORY_USER)
+        receipt = evidence / 'gitea-revocation.json'
+        try:
+            refusal = evidence / 'gitea-mapping-refusal.json'
+            revoke_gitea(api, (identity['id'] + 1, *target[1:]), lambda result: save_receipt(refusal, result))
+        except ValueError:
+            refused = json.loads((evidence / 'gitea-mapping-refusal.json').read_text())
+            require(refused['steps']['mapping'] == 'refused'
+                    and not gitea_account(api, target)['prohibit_login'],
+                    'Gitea refuses a stale account ID before changing sign-in')
+        else:
+            raise SystemExit('FAIL: stale Gitea account mapping was accepted')
+
+        if session_mode:
+            class InterruptedKeyRevocation(Exception):
+                pass
+
+            def interrupted_api(path, method='GET', *args, **kwargs):
+                if method == 'DELETE' and path.startswith(f'/admin/users/{USER}/keys/'):
+                    raise InterruptedKeyRevocation
+                return api(path, method, *args, **kwargs)
+
+            partial = evidence / 'gitea-revocation-interrupted.json'
+            try:
+                revoke_gitea(interrupted_api, target, lambda result: save_receipt(partial, result))
+            except InterruptedKeyRevocation:
+                require(json.loads(partial.read_text())['steps'] == {
+                    'mapping': 'verified', 'sign_in': 'verified',
+                    'api_tokens': 'verified', 'ssh_keys': 'unknown',
+                }, 'Gitea receipt preserves partial progress after an interrupted key deletion')
+            else:
+                raise SystemExit('FAIL: the interrupted Gitea fixture never reached key deletion')
+
+        revocation = revoke_gitea(api, target, lambda result: save_receipt(receipt, result))
+        require(set(revocation['steps'].values()) == {'verified'},
+                'Gitea sign-in, API token and SSH key revocation each verified')
         api('/user', token=token['sha1'], expected=(401, 403))
         require(not ssh_access(), 'Gitea login prohibition blocks existing SSH key')
         require(not browser_allowed(browser), 'Gitea login prohibition blocks existing browser session')
         require(True, 'Gitea login prohibition blocks existing API token')
-        _, all_tokens = api(f'/users/{USER}/tokens')
-        for credential in all_tokens:
-            api(f'/users/{USER}/tokens/{credential["id"]}', 'DELETE', expected=(204,))
-        for credential in keys:
-            api(f'/admin/users/{USER}/keys/{credential["id"]}', 'DELETE', expected=(204,))
         if session_mode:
             require(browser_allowed(other_browser), 'other user browser is still signed in before maintenance')
             report = {**observations, 'username': USER, 'directory_username': DIRECTORY_USER,
