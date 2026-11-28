@@ -8,7 +8,10 @@ x-lab: &lab
 services:
   dc:
     <<: *lab
-    build: .
+    build:
+      context: .
+      additional_contexts:
+        directory: ../../directory
     hostname: dc
     domainname: lab.smolofis.test
     command: [dc]

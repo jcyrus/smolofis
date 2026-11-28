@@ -5,14 +5,52 @@ use serde::Deserialize;
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 use zeroize::Zeroizing;
 
-type Outcome<'a, T> = Pin<Box<dyn Future<Output = Result<T, ()>> + Send + 'a>>;
+pub(crate) type Outcome<'a, T> = Pin<Box<dyn Future<Output = Result<T, ()>> + Send + 'a>>;
+const INVENTORY_LIMIT: usize = 200;
+const MANAGED_ACCOUNT: &str = "SmolOfis-managed office account";
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Identity(pub [u8; 16]);
 
+impl Identity {
+    pub(crate) fn from_guid(guid: &str) -> Option<Self> {
+        if !crate::operations::valid_guid(guid) {
+            return None;
+        }
+        let mut bytes = [0; 16];
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&guid[index * 2..index * 2 + 2], 16).ok()?;
+        }
+        Some(Self(bytes))
+    }
+}
+
+pub struct Account {
+    pub name: String,
+    pub enabled: bool,
+    pub managed_guid: Option<String>,
+    pub memberships: Vec<String>,
+}
+
+pub struct Inventory {
+    pub accounts: Vec<Account>,
+    pub groups: Vec<String>,
+    pub managed_groups: Vec<crate::admin_worker::GroupInput>,
+    pub limited: bool,
+}
+
+impl Inventory {
+    pub fn has_managed_targets(&self) -> bool {
+        self.accounts
+            .iter()
+            .any(|account| account.managed_guid.is_some())
+    }
+}
+
 pub trait Directory: Send + Sync {
     fn authenticate<'a>(&'a self, username: &'a str, password: &'a str) -> Outcome<'a, Identity>;
     fn authorized<'a>(&'a self, identity: &'a Identity) -> Outcome<'a, bool>;
+    fn inventory(&self) -> Outcome<'_, Inventory>;
 }
 
 #[derive(Deserialize)]
@@ -157,6 +195,37 @@ impl AdDirectory {
         Ok(ldap)
     }
 
+    async fn inventory_entries(
+        &self,
+        ldap: &mut Ldap,
+        filter: &str,
+        attributes: Vec<&str>,
+    ) -> Result<(Vec<SearchEntry>, bool), ()> {
+        let result = ldap
+            .with_search_options(
+                SearchOptions::new()
+                    .sizelimit((INVENTORY_LIMIT + 1) as i32)
+                    .timelimit(2),
+            )
+            .search(&self.config.base_dn, Scope::Subtree, filter, attributes)
+            .await
+            .map_err(|_| ())?;
+        let ldap3::SearchResult(entries, status) = result;
+        // LDAP sizeLimitExceeded can carry a usable, deliberately partial list.
+        if status.rc != 0 && (status.rc != 4 || entries.is_empty()) {
+            return Err(());
+        }
+        let limited = status.rc == 4 || entries.len() > INVENTORY_LIMIT;
+        Ok((
+            entries
+                .into_iter()
+                .take(INVENTORY_LIMIT)
+                .map(SearchEntry::construct)
+                .collect(),
+            limited,
+        ))
+    }
+
     fn filter(&self, selector: &str) -> String {
         format!("(&(objectClass=user){selector}(!(userAccountControl:1.2.840.113556.1.4.803:=2))(memberOf:1.2.840.113556.1.4.1941:={}))", ldap3::ldap_escape(&self.config.admin_group_dn))
     }
@@ -181,33 +250,26 @@ impl AdDirectory {
             return Err(());
         }
         let entry = SearchEntry::construct(entries.into_iter().next().ok_or(())?);
-        // ldap3 may decode any binary attribute as UTF-8 when its bytes happen
-        // to be valid text. Accept either representation without changing bytes.
-        let bytes: Vec<Vec<u8>> = entry
-            .bin_attrs
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case("objectGUID"))
-            .map(|(_, values)| values.clone())
-            .or_else(|| {
-                entry
-                    .attrs
-                    .iter()
-                    .find(|(key, _)| key.eq_ignore_ascii_case("objectGUID"))
-                    .map(|(_, values)| {
-                        values
-                            .iter()
-                            .map(|value| value.as_bytes().to_vec())
-                            .collect()
-                    })
-            })
-            .ok_or(())?;
-        if bytes.len() != 1 {
-            return Err(());
-        }
-        Ok(Some(Identity(
-            bytes[0].as_slice().try_into().map_err(|_| ())?,
-        )))
+        Ok(Some(Identity(object_guid(&entry)?)))
     }
+}
+
+fn object_guid(entry: &SearchEntry) -> Result<[u8; 16], ()> {
+    // ldap3 may place valid UTF-8 bytes in the text attribute map.
+    if let Some((_, values)) = entry
+        .bin_attrs
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("objectGUID"))
+    {
+        return match values.as_slice() {
+            [value] => value.as_slice().try_into().map_err(|_| ()),
+            _ => Err(()),
+        };
+    }
+    attribute(entry, "objectGUID")?
+        .as_bytes()
+        .try_into()
+        .map_err(|_| ())
 }
 
 pub fn valid_username(username: &str) -> bool {
@@ -218,7 +280,176 @@ pub fn valid_username(username: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 
+fn attribute<'a>(entry: &'a SearchEntry, name: &str) -> Result<&'a str, ()> {
+    match entry
+        .attrs
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+    {
+        Some((_, values)) if values.len() == 1 && !values[0].is_empty() => Ok(&values[0]),
+        _ => Err(()),
+    }
+}
+
+fn managed_group_ids() -> Vec<String> {
+    let path = std::path::Path::new("/etc/smolofis/managed-groups.json");
+    let validated = (|| -> anyhow::Result<Vec<String>> {
+        crate::enrollment::require_trusted_file(path)?;
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)?
+            .take(4097)
+            .read_to_end(&mut bytes)?;
+        anyhow::ensure!(bytes.len() <= 4096);
+        let mut ids: Vec<String> = serde_json::from_slice(&bytes)?;
+        anyhow::ensure!(
+            ids.len() <= 64
+                && ids.iter().all(|id| crate::operations::valid_guid(id)
+                    && id.bytes().all(|byte| !byte.is_ascii_uppercase()))
+        );
+        ids.sort_unstable();
+        anyhow::ensure!(ids.windows(2).all(|pair| pair[0] != pair[1]));
+        Ok(ids)
+    })();
+    validated.unwrap_or_default()
+}
+
+fn guid_text(entry: &SearchEntry) -> Result<String, ()> {
+    Ok(object_guid(entry)?
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+fn attribute_present(entry: &SearchEntry, name: &str) -> bool {
+    entry.attrs.keys().chain(entry.bin_attrs.keys()).any(|key| {
+        key.split(';')
+            .next()
+            .is_some_and(|base| base.eq_ignore_ascii_case(name))
+    })
+}
+
 impl Directory for AdDirectory {
+    fn inventory(&self) -> Outcome<'_, Inventory> {
+        Box::pin(async move {
+            let mut ldap = self.connect().await?;
+            ldap.simple_bind(&self.config.reader_dn, &self.reader_password)
+                .await
+                .map_err(|_| ())?
+                .success()
+                .map_err(|_| ())?;
+            let (people, people_limited) = self
+                .inventory_entries(
+                    &mut ldap,
+                    "(&(objectCategory=person)(sAMAccountType=805306368))",
+                    vec![
+                        "sAMAccountName",
+                        "userAccountControl",
+                        "description",
+                        "objectGUID",
+                        "memberOf",
+                        "primaryGroupID",
+                    ],
+                )
+                .await?;
+            let (groups, groups_limited) = self
+                .inventory_entries(
+                    &mut ldap,
+                    "(objectCategory=group)",
+                    vec![
+                        "sAMAccountName",
+                        "objectGUID",
+                        "groupType",
+                        "memberOf",
+                        "adminCount",
+                        "isCriticalSystemObject",
+                    ],
+                )
+                .await?;
+            let _ = ldap.unbind().await;
+            let allowed = managed_group_ids();
+            let mut approved: Vec<_> = groups
+                .iter()
+                .filter_map(|entry| {
+                    let guid = guid_text(entry).ok()?;
+                    let name = attribute(entry, "sAMAccountName").ok()?.to_owned();
+                    let group = crate::admin_worker::GroupInput { guid, name };
+                    (allowed.binary_search(&group.guid).is_ok()
+                        && group.valid()
+                        && !entry.dn.eq_ignore_ascii_case(&self.config.admin_group_dn)
+                        && attribute(entry, "groupType") == Ok("-2147483646")
+                        && !attribute_present(entry, "memberOf")
+                        && !attribute_present(entry, "adminCount")
+                        && attribute(entry, "isCriticalSystemObject") != Ok("TRUE"))
+                    .then_some((&entry.dn, group))
+                })
+                .collect();
+            approved.sort_unstable_by(|a, b| a.1.name.cmp(&b.1.name));
+            let mut accounts = people
+                .iter()
+                .map(|entry| {
+                    let flags = attribute(entry, "userAccountControl")?
+                        .parse::<u32>()
+                        .map_err(|_| ())?;
+                    let name = attribute(entry, "sAMAccountName")?;
+                    let direct_groups: Vec<_> = entry
+                        .attrs
+                        .iter()
+                        .filter(|(key, _)| key.eq_ignore_ascii_case("memberOf"))
+                        .flat_map(|(_, values)| values)
+                        .collect();
+                    let memberships: Vec<_> = approved
+                        .iter()
+                        .filter(|(dn, _)| {
+                            direct_groups
+                                .iter()
+                                .any(|value| dn.eq_ignore_ascii_case(value))
+                        })
+                        .map(|(_, group)| group.name.clone())
+                        .collect();
+                    let incomplete = entry
+                        .attrs
+                        .keys()
+                        .any(|key| key.to_ascii_lowercase().starts_with("memberof;"))
+                        || entry.bin_attrs.keys().any(|key| {
+                            key.split(';')
+                                .next()
+                                .is_some_and(|name| name.eq_ignore_ascii_case("memberOf"))
+                        });
+                    let eligible = flags == 512
+                        && valid_username(name)
+                        && attribute(entry, "description") == Ok(MANAGED_ACCOUNT)
+                        && attribute(entry, "primaryGroupID") == Ok("513")
+                        && !incomplete
+                        && memberships.len() == direct_groups.len();
+                    let managed_guid = if eligible {
+                        Some(guid_text(entry)?)
+                    } else {
+                        None
+                    };
+                    Ok(Account {
+                        name: name.into(),
+                        enabled: flags & 2 == 0,
+                        managed_guid,
+                        memberships,
+                    })
+                })
+                .collect::<Result<Vec<_>, ()>>()?;
+            let mut groups = groups
+                .iter()
+                .map(|entry| attribute(entry, "sAMAccountName").map(str::to_owned))
+                .collect::<Result<Vec<_>, _>>()?;
+            accounts.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+            groups.sort_unstable();
+            Ok(Inventory {
+                accounts,
+                groups,
+                managed_groups: approved.into_iter().map(|(_, group)| group).collect(),
+                limited: people_limited || groups_limited,
+            })
+        })
+    }
+
     fn authenticate<'a>(&'a self, username: &'a str, password: &'a str) -> Outcome<'a, Identity> {
         Box::pin(async move {
             if !valid_username(username) || password.is_empty() || password.len() > 1024 {

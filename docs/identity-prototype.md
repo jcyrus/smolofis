@@ -32,9 +32,11 @@ token, and a directory user with a different login name. It changes the Gitea
 authentication source through the supported admin API and verifies continuity.
 It then measures access after directory disablement, explicitly prohibits
 Gitea login, deletes the user's tokens and SSH keys through the API, and checks
-that those credentials stay revoked after re-enabling. The metadata-only
-report is stored in the lab's `evidence` volume; credentials stay in the
-disposable lab volumes.
+that those credentials stay revoked after re-enabling. The revocation validates
+the Gitea account ID, login, external source ID and directory login. A receipt
+in the lab's `evidence` volume records sign-in fencing, API token deletion and
+SSH key deletion separately. The session test interrupts the key deletion and
+checks that the receipt preserves earlier verified steps before retrying.
 
 `sessions` implements the approved v1 office-wide browser sign-out policy in
 the lab. It first enables 31-day remembered logins to create a real legacy
@@ -73,14 +75,14 @@ share. The second scenario removes Alice from Engineering and repeats those
 checks after clearing Samba's identity cache. Account and group state are
 restored, then the baseline permission suite runs again.
 
-The server control is fixed to the synthetic Alice UID and Samba 4.22.11's
-standalone session JSON. It refuses the master process or a worker hosting a
-different user, validates the kernel parent/process name and Samba process
-unique ID, and signals via pidfd to avoid targeting a reused numeric PID.
-The metadata-only `live-smb-report.json` records whether each old session was
-usable before disconnection. This is Linux-client session evidence; native
-client behavior, durable handles, and interruption of in-progress file writes
-still require the platform acceptance tests.
+The test resolves Alice's SID on the directory and verifies the SID and mapped
+UID on the Samba 4.22.11 member. A mismatched SID leaves both clients connected.
+The helper validates the kernel parent and Samba worker identity, then signals
+through a pinned process descriptor. It refuses the master process and any
+worker observed hosting another user. Each scenario writes a separate mapping
+and session receipt. The metadata-only `live-smb-report.json` records whether
+each old session was usable before disconnection. Native client behavior,
+durable handles, and in-progress writes remain platform acceptance checks.
 
 `backup` repeats the migration checks and snapshots a test file's hash,
 numeric ownership, mode, ACLs, and extended attributes. It stops **all** lab

@@ -1,6 +1,6 @@
 //! Opt-in authenticated administration API for journaled identity diagnostics.
 use crate::{
-    admin_worker::{self, Operation},
+    admin_worker::{self, AccountInput, Operation},
     auth::{Auth, VerifiedAdmin},
     system::AppState,
 };
@@ -14,12 +14,22 @@ use axum::{
 use serde::Deserialize;
 use std::sync::Arc;
 
-pub(crate) fn routes() -> Router<Arc<AppState>> {
-    Router::new()
+pub(crate) fn routes(directory_writes: bool) -> Router<Arc<AppState>> {
+    let router = Router::new()
         .route("/api/operations", get(list))
         .route("/api/operations/{operation_id}", get(status))
-        .route("/api/operations/identity-check", post(identity_check))
-        .layer(DefaultBodyLimit::max(1024))
+        .route("/api/operations/identity-check", post(identity_check));
+    let router = if directory_writes {
+        router
+            .route("/api/operations/account-create", post(account_create))
+            .route("/api/operations/account-reset", post(account_reset))
+            .route("/api/operations/account-disable", post(account_disable))
+            .route("/api/operations/group-add", post(group_add))
+            .route("/api/operations/group-remove", post(group_remove))
+    } else {
+        router
+    };
+    router.layer(DefaultBodyLimit::max(1024))
 }
 
 async fn result(
@@ -62,4 +72,85 @@ async fn identity_check(
         return status.into_response();
     }
     result(Operation::IdentityCheck, admin, None, true).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangeAccountInput {
+    csrf: String,
+    account: AccountInput,
+}
+
+async fn account_create(
+    Extension(auth): Extension<Arc<Auth>>,
+    Extension(admin): Extension<VerifiedAdmin>,
+    headers: HeaderMap,
+    Json(input): Json<ChangeAccountInput>,
+) -> Response {
+    account_change(&auth, admin, &headers, input, Operation::AccountCreate).await
+}
+
+async fn account_reset(
+    Extension(auth): Extension<Arc<Auth>>,
+    Extension(admin): Extension<VerifiedAdmin>,
+    headers: HeaderMap,
+    Json(input): Json<ChangeAccountInput>,
+) -> Response {
+    account_change(&auth, admin, &headers, input, Operation::AccountReset).await
+}
+
+async fn account_disable(
+    Extension(auth): Extension<Arc<Auth>>,
+    Extension(admin): Extension<VerifiedAdmin>,
+    headers: HeaderMap,
+    Json(input): Json<ChangeAccountInput>,
+) -> Response {
+    account_change(&auth, admin, &headers, input, Operation::AccountDisable).await
+}
+
+async fn group_remove(
+    Extension(auth): Extension<Arc<Auth>>,
+    Extension(admin): Extension<VerifiedAdmin>,
+    headers: HeaderMap,
+    Json(input): Json<ChangeAccountInput>,
+) -> Response {
+    account_change(&auth, admin, &headers, input, Operation::GroupRemove).await
+}
+
+async fn group_add(
+    Extension(auth): Extension<Arc<Auth>>,
+    Extension(admin): Extension<VerifiedAdmin>,
+    headers: HeaderMap,
+    Json(input): Json<ChangeAccountInput>,
+) -> Response {
+    account_change(&auth, admin, &headers, input, Operation::GroupAdd).await
+}
+
+async fn account_change(
+    auth: &Auth,
+    admin: VerifiedAdmin,
+    headers: &HeaderMap,
+    input: ChangeAccountInput,
+    operation: Operation,
+) -> Response {
+    if let Err(status) = auth.authorize_operation(headers, &admin, &input.csrf) {
+        return status.into_response();
+    }
+    let actor = admin.guid();
+    if !operation.valid_account(&input.account, &actor) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match admin_worker::change_account(operation, input.account, actor).await {
+        Ok(data) => {
+            if matches!(operation, Operation::AccountDisable) {
+                if let Some(identity) = crate::operations::confirmed_disabled_identity(&data) {
+                    if let Err(status) = auth.revoke_sessions(&identity) {
+                        return status.into_response();
+                    }
+                }
+            }
+            (StatusCode::CREATED, Json(data)).into_response()
+        }
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
 }

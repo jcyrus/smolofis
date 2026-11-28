@@ -28,7 +28,7 @@
   </div>
 </aside>
 <main id="main" tabindex="-1">
-  <div class="utility-bar"><span class="preview-label"><svg class="icon" aria-hidden="true"><use href="#icon-lock"/></svg>{% if operation_csrf.is_empty() %}Read-only preview{% else %}Diagnostics preview{% endif %}</span><div class="utility-links">{% if signed_in %}<a class="classic-link" href="/auth/account">Account & sign out</a>{% endif %}<a class="classic-link" href="/">Classic panel<svg class="icon" aria-hidden="true"><use href="#icon-external"/></svg></a></div></div>
+  <div class="utility-bar"><span class="preview-label"><svg class="icon" aria-hidden="true"><use href="#icon-lock"/></svg>{% if account_writes %}Administration preview{% else if operation_csrf.is_empty() %}Read-only preview{% else %}Diagnostics preview{% endif %}</span><div class="utility-links">{% if signed_in %}<a class="classic-link" href="/auth/account">Account & sign out</a>{% endif %}<a class="classic-link" href="/">Classic panel<svg class="icon" aria-hidden="true"><use href="#icon-external"/></svg></a></div></div>
   <header class="page-header"><div><h1>{{ title }}</h1><p>{{ description }}</p></div>{% if page == "services" %}<button class="button secondary" type="button" disabled data-refresh><svg class="icon" aria-hidden="true"><use href="#icon-refresh"/></svg><span>Check again</span></button>{% endif %}</header>
   <div id="connection-error" class="connection-error" role="status" hidden><svg class="icon" aria-hidden="true"><use href="#icon-info"/></svg><div><strong>Connection lost</strong><p>Showing the last successful check. Reconnect to the server or try again.</p></div><button class="button secondary" type="button" disabled data-refresh>Try again</button></div>
   <noscript><p class="plain-notice">Live updates, copy buttons, and appearance controls need JavaScript. Reload this page to get a fresh reading.</p></noscript>
@@ -41,7 +41,7 @@
   <section class="section" aria-labelledby="office-tools"><div class="section-heading"><h2 id="office-tools">Manage your office</h2></div>
     <div class="task-grid">
       <a class="task" href="/console/shares"><span class="task-icon folder"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg></span><h3>Shared folders</h3><p>Team files and who can use them.</p><span class="task-state">Not connected</span><svg class="icon task-arrow" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
-      <a class="task" href="/console/people"><span class="task-icon people"><svg class="icon" aria-hidden="true"><use href="#icon-people"/></svg></span><h3>People & access</h3><p>One office account. The right access.</p><span class="task-state">Not connected</span><svg class="icon task-arrow" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
+      <a class="task" href="/console/people"><span class="task-icon people"><svg class="icon" aria-hidden="true"><use href="#icon-people"/></svg></span><h3>People & access</h3><p>Office accounts and groups.</p><span class="task-state">{% if account_writes %}Account tools{% else if directory_enabled %}Read only{% else %}Not connected{% endif %}</span><svg class="icon task-arrow" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
       <a class="task" href="/console/services"><span class="task-icon health"><svg class="icon" aria-hidden="true"><use href="#icon-health"/></svg></span><h3>Service health</h3><p>Spot a problem and understand its impact.</p><span class="task-state"><span data-online>{{ online }}</span> of <span data-total>{{ total }}</span> online</span><svg class="icon task-arrow" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
       <a class="task" href="/console/settings"><span class="task-icon settings"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg></span><h3>Settings</h3><p>Appliance details and a few personal touches.</p><span class="task-state">Preferences</span><svg class="icon task-arrow" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
     </div>
@@ -83,12 +83,112 @@
   <section class="section setup-guide" aria-labelledby="sharing-guide"><h2 id="sharing-guide">Sharing, without the guesswork</h2><ol><li><strong>Create a shared folder</strong><p>Give a team or project a space of its own.</p></li><li><strong>Choose the right access</strong><p>Grant groups read-only or read/write access. Keep access private by default.</p></li><li><strong>Connect from your computer</strong><p>Use the folder from Windows or macOS with an office account.</p></li></ol></section>
 
   {% else if page == "people" %}
-  <section class="setup-state" aria-labelledby="people-setup"><span class="task-icon people"><svg class="icon" aria-hidden="true"><use href="#icon-people"/></svg></span><span class="connection-label">Not connected</span><h2 id="people-setup">One account for your office</h2><p>The office directory is not connected to this panel yet. People and groups will appear here once account management is available.</p><a class="button primary" href="/console/settings#connections">See connection status<svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a></section>
-  <section class="section setup-guide" aria-labelledby="access-guide"><h2 id="access-guide">The right access, in one place</h2><ol><li><strong>People</strong><p>Create an office account, reset a password, or disable access when someone leaves.</p></li><li><strong>Groups</strong><p>Manage access for a team rather than editing each person one by one.</p></li><li><strong>Connected tools</strong><p>Use office accounts for shared files and Git sign-in. Repository permissions remain in Gitea.</p></li></ol></section>
+  {% match inventory %}
+  {% when Some with (directory) %}
+    {% if account_writes %}
+    <section class="directory-create" data-account-change aria-labelledby="create-account-heading">
+      <h2 id="create-account-heading">Create an account</h2>
+      <form data-create-account data-csrf="{{ operation_csrf }}" method="post" action="/api/operations/account-create">
+        <div class="auth-field"><label for="new-account-name">Office username</label><input id="new-account-name" name="username" required maxlength="64" pattern="[A-Za-z0-9_.\-]+" autocomplete="off" spellcheck="false"></div>
+        <div class="auth-field"><label for="new-account-password">Initial password</label><input id="new-account-password" name="password" type="password" autocomplete="new-password" required maxlength="128"></div>
+        <button class="button primary" type="submit" disabled>Create account</button>
+      </form>
+      <p data-create-status role="status"></p>
+      <a data-create-history hidden class="text-link" href="/console/services#operation-heading">View activity history</a>
+    </section>
+    {% if directory.has_managed_targets() %}
+    <section class="directory-create" data-account-change aria-labelledby="reset-account-heading">
+      <h2 id="reset-account-heading">Reset a password</h2>
+      <form data-csrf="{{ operation_csrf }}" method="post" action="/api/operations/account-reset">
+        <div class="auth-field"><label for="reset-account-name">Office account</label>
+          <select id="reset-account-name" name="target" required>
+            <option value="">Choose an account</option>
+            {% for account in directory.accounts %}{% if let Some(guid) = account.managed_guid %}
+            <option value="{{ guid }}" data-name="{{ account.name }}">{{ account.name }}</option>
+            {% endif %}{% endfor %}
+          </select>
+        </div>
+        <div class="auth-field"><label for="reset-account-password">New password</label><input id="reset-account-password" name="password" type="password" autocomplete="new-password" required maxlength="128"></div>
+        <button class="button primary" type="submit" disabled>Reset password</button>
+      </form>
+      <p data-create-status role="status"></p>
+      <a data-create-history hidden class="text-link" href="/console/services#operation-heading">View activity history</a>
+    </section>
+    <section class="directory-create" data-account-change aria-labelledby="disable-account-heading">
+      <h2 id="disable-account-heading">Disable an account</h2>
+      <p class="directory-note">This blocks new directory sign-ins for the selected account.</p>
+      <form data-csrf="{{ operation_csrf }}" method="post" action="/api/operations/account-disable">
+        <div class="auth-field"><label for="disable-account-name">Office account</label>
+          <select id="disable-account-name" name="target" required>
+            <option value="">Choose an account</option>
+            {% for account in directory.accounts %}{% if let Some(guid) = account.managed_guid %}
+            <option value="{{ guid }}" data-name="{{ account.name }}">{{ account.name }}</option>
+            {% endif %}{% endfor %}
+          </select>
+        </div>
+        <label class="disable-confirmation"><input type="checkbox" name="confirm" required> Confirm disablement</label>
+        <button class="button secondary" type="submit" disabled>Disable account</button>
+      </form>
+      <p data-create-status role="status"></p>
+      <a data-create-history hidden class="text-link" href="/console/services#operation-heading">View activity history</a>
+    </section>
+    {% if !directory.managed_groups.is_empty() %}
+    <section class="directory-create" data-account-change aria-labelledby="group-membership-heading">
+      <h2 id="group-membership-heading">Edit group membership</h2>
+      <form data-csrf="{{ operation_csrf }}" method="post" action="/api/operations/group-add">
+        <div class="auth-field"><label for="membership-account">Office account</label>
+          <select id="membership-account" name="target" required>
+            <option value="">Choose an account</option>
+            {% for account in directory.accounts %}{% if let Some(guid) = account.managed_guid %}
+            <option value="{{ guid }}" data-name="{{ account.name }}">{{ account.name }}</option>
+            {% endif %}{% endfor %}
+          </select>
+        </div>
+        <div class="auth-field"><label for="membership-group">Office group</label>
+          <select id="membership-group" name="group" required>
+            <option value="">Choose a group</option>
+            {% for group in directory.managed_groups %}
+            <option value="{{ group.guid }}" data-name="{{ group.name }}">{{ group.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="auth-field"><label for="membership-change">Membership change</label>
+          <select id="membership-change" name="membership" required>
+            <option value="">Choose a change</option>
+            <option value="add">Add to group</option>
+            <option value="remove">Remove from group</option>
+          </select>
+        </div>
+        <button class="button secondary" type="submit" disabled>Update membership</button>
+      </form>
+      <p data-create-status role="status"></p>
+      <a data-create-history hidden class="text-link" href="/console/services#operation-heading">View activity history</a>
+    </section>
+    {% endif %}
+    {% endif %}
+    {% endif %}
+    {% if directory.limited %}<p class="directory-note">The directory returned a partial list. This view shows up to 200 accounts and 200 groups.</p>{% endif %}
+    <div class="directory-inventory">
+      <section aria-labelledby="directory-accounts"><div class="section-heading"><h2 id="directory-accounts">Accounts</h2></div>
+        {% if directory.accounts.is_empty() %}<p class="directory-note">No accounts found.</p>
+        {% else %}<ul class="directory-list" role="list">{% for account in directory.accounts %}<li><div><strong>{{ account.name }}</strong>{% if !account.memberships.is_empty() %}<div class="directory-memberships">{{ account.memberships|join(", ") }}</div>{% endif %}</div><span>{% if account.enabled %}Enabled{% else %}Disabled{% endif %}</span></li>{% endfor %}</ul>{% endif %}
+      </section>
+      <section aria-labelledby="directory-groups"><div class="section-heading"><h2 id="directory-groups">Groups</h2></div>
+        {% if directory.groups.is_empty() %}<p class="directory-note">No groups found.</p>
+        {% else %}<ul class="directory-list" role="list">{% for group in directory.groups %}<li>{{ group }}</li>{% endfor %}</ul>{% endif %}
+      </section>
+    </div>
+  {% when None %}
+    {% if directory_enabled %}
+    <section class="setup-state" aria-labelledby="people-setup"><h2 id="people-setup">Directory unavailable</h2><p>The console couldn’t load the accounts and groups. Try again in a moment.</p><a class="button secondary" href="/console/people">Retry</a></section>
+    {% else %}
+    <section class="setup-state" aria-labelledby="people-setup"><h2 id="people-setup">Office directory is not connected</h2><p>Accounts and groups appear here when directory access is set up.</p><a class="button secondary" href="/console/settings#connections">See connection status</a></section>
+    {% endif %}
+  {% endmatch %}
 
   {% else if page == "settings" %}
   <section class="settings-section" aria-labelledby="appliance-heading"><div class="settings-heading"><h2 id="appliance-heading">Your appliance</h2><p>Details from the server you're connected to.</p></div><dl class="settings-list"><div><dt>Hostname</dt><dd data-hostname>{{ hostname }}</dd></div><div><dt>System version</dt><dd data-image-version>{{ image_version }}</dd></div><div><dt>Boot mode</dt><dd data-boot-mode>{{ boot_mode }}</dd></div><div><dt>Uptime</dt><dd data-uptime>{{ uptime }}</dd></div><div><dt>Tailscale address</dt><dd data-tailscale-ip>{{ tailscale_ip }}</dd></div></dl></section>
-  <section class="settings-section" id="connections" aria-labelledby="connections-heading"><div class="settings-heading"><h2 id="connections-heading">Connections</h2><p>What this console can manage.</p></div><div class="settings-list"><div><span>Office directory</span><span class="connection-label">Not connected</span></div><div><span>Shared-folder management</span><span class="connection-label">Not connected</span></div><p class="settings-explanation">Account and folder changes are not available in this read-only preview. The service health page shows the existing core service checks.</p><a class="text-link" href="/console/services">View service health<svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a></div></section>
+  <section class="settings-section" id="connections" aria-labelledby="connections-heading"><div class="settings-heading"><h2 id="connections-heading">Connections</h2><p>What this console can manage.</p></div><div class="settings-list"><div><span>Office directory</span>{% if directory_enabled %}<a class="text-link" href="/console/people">View accounts and groups</a>{% else %}<span class="connection-label">Not connected</span>{% endif %}</div><div><span>Shared-folder management</span><span class="connection-label">Not connected</span></div><p class="settings-explanation">{% if account_writes %}The People page supports account creation, password reset, and account disablement. Shared-folder setup is pending.{% else %}The service health page shows the existing core service checks.{% endif %}</p><a class="text-link" href="/console/services">View service health<svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a></div></section>
   <section class="settings-section" aria-labelledby="appearance-heading"><div class="settings-heading"><h2 id="appearance-heading">Appearance</h2><p>Make yourself comfortable. Applies to this browser.</p></div><fieldset class="theme-options" disabled><legend class="sr-only">Color appearance</legend><label><input type="radio" name="theme" value="system" checked><svg class="icon" aria-hidden="true"><use href="#icon-monitor"/></svg>System</label><label><input type="radio" name="theme" value="light"><svg class="icon" aria-hidden="true"><use href="#icon-sun"/></svg>Light</label><label><input type="radio" name="theme" value="dark"><svg class="icon" aria-hidden="true"><use href="#icon-moon"/></svg>Dark</label></fieldset></section>
   {% endif %}
   <footer class="page-footer"><span><span class="status-dot" aria-hidden="true"></span><span data-hostname>{{ hostname }}</span></span><span data-last-check>Checking for updates…</span></footer>

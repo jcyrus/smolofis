@@ -61,6 +61,9 @@ struct ServiceView {
 #[template(path = "console.html")]
 struct ConsoleTemplate {
     signed_in: bool,
+    directory_enabled: bool,
+    account_writes: bool,
+    inventory: Option<crate::directory::Inventory>,
     operation_csrf: String,
     page: &'static str,
     title: &'static str,
@@ -107,7 +110,7 @@ async fn page(
         "/console/people" => (
             "people",
             "People & access",
-            "Office accounts and the access that comes with them.",
+            "Review office directory accounts and groups.",
         ),
         "/console/services" => (
             "services",
@@ -172,10 +175,22 @@ async fn page(
             url: (port != 0).then(|| app_url(&headers, port)),
         }
     }).collect();
+    let directory_enabled = management.0 && auth.is_some() && admin.is_some();
+    let account_writes = directory_enabled && crate::admin_worker::directory_writes_enabled();
+    let inventory = match (page, directory_enabled, auth.as_deref(), admin.as_deref()) {
+        ("people", true, Some(auth), Some(admin)) => auth.directory_inventory(admin).await.ok(),
+        _ => None,
+    };
+    let directory_unavailable = page == "people" && directory_enabled && inventory.is_none();
     let template = ConsoleTemplate {
         signed_in: auth.is_some(),
+        directory_enabled,
+        account_writes,
+        inventory,
         operation_csrf: admin
-            .filter(|_| management.0 && page == "services")
+            .filter(|_| {
+                management.0 && (page == "services" || (page == "people" && account_writes))
+            })
             .map(|admin| admin.csrf().to_owned())
             .unwrap_or_default(),
         page,
@@ -227,6 +242,7 @@ async fn page(
     };
     match template.render() {
         Ok(html) => (
+            if directory_unavailable { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK },
             [
                 (header::CACHE_CONTROL, "no-store"),
                 (header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),

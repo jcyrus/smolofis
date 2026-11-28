@@ -1,4 +1,4 @@
-/* Local, read-only interactions. All appliance changes remain unavailable. */
+/* Console interactions. */
 (() => {
   "use strict";
 
@@ -16,6 +16,90 @@
     });
   };
   const feedback = (message) => text("#action-feedback", message);
+  for (const section of document.querySelectorAll("[data-account-change]")) {
+    const create = section.querySelector("form");
+    const existing = create.elements.target !== undefined;
+    const { membership, group } = create.elements;
+    const disable = !membership && create.elements.password === undefined;
+    const submit = create.querySelector("button[type='submit']");
+    const status = section.querySelector("[data-create-status]");
+    const history = section.querySelector("[data-create-history]");
+    submit.disabled = false;
+    if (disable) create.elements.target.addEventListener("change", () => {
+      create.elements.confirm.checked = false;
+    });
+    create.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      const { username, target, password } = create.elements;
+      const account = existing
+        ? { username: target.selectedOptions[0].dataset.name, guid: target.value }
+        : { username: username.value };
+      let endpoint = create.action;
+      if (membership) {
+        if (!["add", "remove"].includes(membership.value)) return;
+        account.group = { guid: group.value, name: group.selectedOptions[0].dataset.name };
+        endpoint = membership.value === "add" ? "/api/operations/group-add" : "/api/operations/group-remove";
+      }
+      if (password) account.password = password.value;
+      const body = JSON.stringify({ csrf: create.dataset.csrf, account });
+      if (password) password.value = "";
+      submit.disabled = true;
+      history.hidden = true;
+      status.textContent = membership ? "Updating membership…" : disable ? "Disabling account…" : existing ? "Resetting password…" : "Creating account…";
+      try {
+        const response = await fetch(endpoint, { method: "POST", cache: "no-store", redirect: "error",
+          headers: { "Content-Type": "application/json" }, body, signal: AbortSignal.timeout(20000) });
+        if (response.status === 400 || response.status === 413) {
+          status.textContent = membership ? "Choose a valid account, group, and change." : disable ? "Choose a valid office account." : "Choose a valid account and use a password of up to 128 bytes.";
+          submit.disabled = false;
+          return;
+        }
+        if (response.status === 401 || response.status === 403) {
+          status.textContent = "Your administrator session expired. Sign in again.";
+          return;
+        }
+        if (!response.ok) throw new Error("Unconfirmed response");
+        const operation = await response.json();
+        switch (operation.outcome) {
+          case "group_member_added":
+          case "group_member_removed":
+            create.reset();
+            status.textContent = operation.outcome === "group_member_added"
+              ? "Account added to the group. Reload this page to see its memberships."
+              : "Account removed from the group. Reload this page to see its memberships.";
+            break;
+          case "account_disabled":
+            create.reset();
+            status.textContent = "Account disabled. Reload this page to see its updated status.";
+            break;
+          case "password_reset":
+            create.reset();
+            status.textContent = "Password reset.";
+            break;
+          case "account_protected":
+            status.textContent = membership ? "The account or group is protected or has changed. Reload to see available choices." : "This account is protected or has changed. Reload to see available accounts.";
+            break;
+          case "account_created":
+            create.reset();
+            status.textContent = "Account created. Reload this page to see it in the list.";
+            break;
+          case "account_already_exists":
+            status.textContent = "An account with that username already exists.";
+            break;
+          case "account_rejected":
+            status.textContent = membership || disable ? "The directory rejected the change." : existing ? "The directory rejected the new password. Check the office password rules." : "The directory rejected the account. Check the username and password rules.";
+            break;
+          default: throw new Error("Unconfirmed outcome");
+        }
+        submit.disabled = false;
+      } catch {
+        status.textContent = "The change could not be confirmed. Check activity history before trying again.";
+      } finally {
+        history.hidden = false;
+      }
+    });
+  }
 
   try {
     const saved = localStorage.getItem(themeKey);

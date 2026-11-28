@@ -126,13 +126,15 @@ See [prototype protocol](identity-prototype.md).
 
 ## M3 — People and groups
 
-- [ ] Create users, reset passwords, disable accounts, and edit groups.
+- [x] Implement the opt-in preview for account creation, password reset, disablement, and editing approved group memberships.
+- [x] Verify the people and group workflows on an installed appliance, including signed update and fallback in the complete local BIOS and UEFI suites (2026-11-26).
 - [ ] Immutable directory IDs and explicit service mappings.
 - [ ] Separate application access from administrator privileges.
 - [ ] Gitea directory login; repository authorization remains in Gitea.
 - [ ] Reviewed migration of existing Gitea accounts preserving ownership/history.
-- [ ] Explicit revocation of SMB/panel sessions and Gitea tokens/SSH access.
-- [ ] Integrate the tested office-wide Gitea browser sign-out operation with version/schema checks, service downtime notice, and partial-failure reporting.
+- [x] Revoke panel sessions by directory GUID after a confirmed account disable or an authoritative directory denial.
+- [x] Integrate targeted SMB session revocation and Gitea token/SSH key revocation through a root-only command tied to the completed offboarding operation. Verify the service execution in isolated labs and the packaged directory guard on BIOS and UEFI.
+- [x] Integrate office-wide Gitea browser sign-out with version/schema checks, an explicit downtime confirmation, and separate cleanup, restart and health results.
 
 ## M4 — Shared folders
 
@@ -154,7 +156,9 @@ See [prototype protocol](identity-prototype.md).
 
 - [ ] Persist identities, shares, permissions, and service mappings across reboot/upgrades.
 - [ ] Consistent backup/restore of directory, shared files/ACLs, and Gitea.
-- [ ] Invalidate restored browser sessions and remembered logins before exposing restored Gitea to clients.
+- [x] Invalidate restored browser sessions and remembered logins before exposing restored Gitea to clients (2026-11-28).
+  - On an installed BIOS guest with the updated restore scripts, a backup preserved an ordinary file-backed session and a valid remembered-login cookie. Restore rejected both cookies after restart, preserved the repository and personal API token, and accepted a fresh sign-in. The source backup remained unchanged.
+  - An unsupported session provider and a corrupt archive were refused before changing the running stack. Both checks removed the staging directory for the failed attempt.
 - [ ] Sanitized support bundles and operator documentation.
 - [ ] VM install, restore, signed A/B upgrade, and rollback tests.
 - [ ] Windows/macOS client acceptance and remote mobile administration.
@@ -425,4 +429,70 @@ failures and never log credentials.
 - [x] Preserve existing prepared identity/data on identical re-entry; reject changed plans, foreign identity, unsafe/missing artifacts and automatic replay of failed/interrupted work. Failed private evidence stays retained.
 - [x] Pass five host plan tests and 12 final native ext4 checks, including actual AD provisioning/SYSVOL ACLs, credential privacy, unchanged global state, idempotence, unsafe secret modes, failure retention and SIGKILL/no-replay. Evidence: `office-bootstrap-39ae454a07`. Temporary test markers/mounts removed; production remains dev.88 with administration disabled.
 - [x] Open draft [PR #28](https://github.com/jcyrus/smolofis/pull/28) for the offline bootstrap candidate, based on PR #27.
-- [ ] Pass PR #28 CI and merge PR #27 first. Native package/image integration, live DNS and LDAPS certificate lifecycle, reader/admin users, backups/restore and reboot/upgrade/fallback still gate production use.
+- [x] Merge PRs #27 and #28. [Main CI](https://github.com/jcyrus/smolofis/actions/runs/43157156964) passed ISO smoke, BIOS/UEFI install and publication for dev.94.
+
+### Appliance packaging and acceptance
+
+- [x] Include Samba and the offline root-only preparation/status commands in the image. Mask distribution Samba units and keep console enablement gated.
+- [x] Validate the package step in a disposable Debian trixie amd64 container. Installation, all four service masks, the Samba 4.22 Python API, and the packaged CLI checks passed.
+- [x] Pass BIOS/UEFI installed-image coverage for the packaged bootstrap and explicit live startup on `64d6c09`. Both jobs verified directory identity and SYSVOL ACLs after signed update and fallback, rejected missing TLS material and unsafe key permissions, and passed DNS and verified LDAPS readiness. [Candidate CI](https://github.com/jcyrus/smolofis/actions/runs/44498601393)
+- [x] Add an opt-in directory service that requires prepared state, the assigned address, and a private CA and server key. Startup verifies LDAPS and the directory DNS records before reporting ready.
+- [x] Verify explicit start/stop in a disposable native Debian VM. Missing TLS material and an overly permissive server key were rejected. Valid TLS, the LDAP SRV record, and the planned IPv4 record passed readiness checks.
+- [x] Validate lab enrollment against the new directory using the [CI-built panel](https://github.com/jcyrus/smolofis/actions/runs/44485058138). A dedicated reader and administrator group passed preflight. An office member was denied enrollment and sign-in. The owner signed in through certificate-verified loopback HTTPS and received a secure session. Lockdown revoked it, and re-enrollment preserved the device ID without reviving the old session. Real tailnet transport was outside this run.
+- [x] Validate the new office directory over real private HTTPS using the [BIOS/UEFI-validated panel](https://github.com/jcyrus/smolofis/actions/runs/44498601393). The owner’s Mac resolved MagicDNS, verified the public TLS certificate, and signed in. An ordinary directory user was denied and local lockdown revoked the live owner session. Foreground Serve stopped with empty configuration, the lab node logged out, and the disposable VM shut down. The lab resolver file hash stayed unchanged.
+- [x] Reproduce the ISO startup failure on a VM without `/run/samba`. Samba's internal `nmbd` failed before LDAPS opened. The SmolOfis service now creates the runtime directory and passed start, DNS/LDAPS readiness, and stop in the same VM.
+- [ ] Establish production DNS and certificate renewal, provision the production reader and administrator group, and complete backup and restore. Enable the production console only after the full v1 acceptance gates pass.
+
+### Read-only directory inventory
+
+- [x] Connect the opt-in People & access page to the directory reader over verified LDAPS. Show account status and group names to verified administrators, with separate empty, unavailable, and partial results.
+- [x] Verify authentication and HTML escaping in the Rust suite, real accounts and groups against Samba in a disposable VM, and rendering at desktop and mobile widths with the synthetic browser fixture.
+
+### Account changes preview
+
+- [x] Add a verified-administrator action to create an ordinary office account. The typed worker passes the initial password to Samba through stdin and records the actor, username, and outcome in activity history.
+- [x] Check the Samba helper under the worker's systemd restrictions and cover request guards, journal records, and desktop and mobile form states with fixtures.
+- [x] Wire the installed-image harness to exercise authenticated HTTPS People operations against the packaged panel and Samba, then verify completed history and recovery of an interrupted membership change without replay after a signed update and fallback. The harness keeps this journal separate from the older audit compatibility fixture.
+- [x] Run that HTTPS workflow with the current Linux panel in a disposable Samba VM. A reboot preserved the completed operations, and recovery marked the interrupted membership change unknown without adding the member.
+- [x] Build local amd64 candidate `0.1.0-local.20261123` with the current panel and verified stack image cache. The ISO checksum and embedded panel binary matched. BIOS and UEFI installed and booted the candidate in QEMU.
+- [x] Verify the installed People workflow, signed update, and corrupted-slot fallback on BIOS and UEFI in focused local QEMU runs. Completed operations survived both boots. Recovery recorded the interrupted group change as unknown and left the account outside the group. The UEFI retry passed the protected-group check that had returned an interrupted result on the first run.
+- [x] Diagnose the Gitea Actions timeout in a focused installed-image run. The cold runner image pull used about 3 minutes 49 seconds, and the checkout workflow passed after the original five-minute deadline. The install harness now prepares the configured runner image separately before timing the unchanged checkout workflow.
+- [x] Pass the complete local BIOS and UEFI installer suites (2026-11-26). BIOS installed `0.1.0-local.20261123` directly. UEFI upgraded from released `0.1.0-dev.94` to the candidate. Both passed the revised Actions check, backup and restore, installed People operations, signed update and rollback, and the support bundle check.
+  - The test prepares the runner image separately, allows ten minutes for workflow execution, and reports Gitea job and step states on failure. The People fixture pauses application containers during its checks and resumes them before continuing. The packaged worker deadline and protected-group assertions stay in effect.
+- [x] Drive the People forms in Chrome against the installed UEFI candidate (2026-11-26). Through a persistent loopback SSH tunnel, Chrome signed in, created an account, reset its password, added and removed an approved group membership, disabled the account, and displayed all five history entries. The fixture verified the HTTPS certificate, checked journal attribution, and confirmed the disabled account and removed membership in Samba.
+- [x] Verify older-image fallback in a disposable UEFI guest (2026-11-26). The signed candidate `0.1.0-local.20261123` recorded People operations on its one-time boot while the released `0.1.0-dev.94` slot remained active. After fallback, dev.94 served its health endpoint and rejected journal listing and recovery because it did not recognize the People operation kind. The journal checksum matched before and after those attempts. On return to the candidate, completed records were readable and recovery marked the interrupted membership change unknown without applying it.
+- [x] Add password reset for eligible accounts created by the preview. The worker resolves the immutable directory GUID inside a transaction and records that GUID, the username, administrator, and outcome. Native Samba checks confirmed the new password works, the old password is denied, and stale, privileged, and group-assigned targets are refused. The browser fixture verified success, protection, and uncertain outcomes at desktop and mobile widths.
+- [x] Add disablement for eligible accounts created by the preview. Native Samba acceptance confirmed denial of new LDAPS sign-ins, a stable GUID, safe repeat submission, and refusal of stale targets, administrators, and accounts with unapproved group memberships. Chrome checks verified target confirmation and uncertain-result handling.
+- [x] Add and remove members of explicitly approved office groups. The journal records the account and group GUIDs and the result. Disposable Samba tests confirmed repeat submissions, denial for unapproved, stale, nested, and console administrator groups, and successful password reset and disablement for an account in an approved group. Chrome fixtures covered success, protection, uncertain outcomes, and activity history at 320, 390, and 1440 pixels.
+- [x] Revoke all panel cookies for the affected account when the panel receives a validated disable result or observes a directory denial. Test sibling cookies, another administrator's active session, and an in-flight sign-in crossing revocation.
+- [x] Dispatch SMB and Gitea revocation through restricted service-side execution. Validate the directory SID on the managed SMB member and the account ID and authentication source on the mapped Gitea instance before changing either service.
+  - Implemented the root-only dispatcher and packaged service runners. The dispatcher checks the live disabled GUID, reserves a history attempt, checks the GUID again, and submits the last complete service receipt. Gitea uses its version-checked loopback API. The SMB connector uses a pinned host key and the member's forced command and SID allowlist.
+  - Local acceptance passed for the installed Gitea dispatcher with a synthetic directory-check fixture, the actual disabled-GUID check against lab Samba, and the packaged SMB member runner with two active lab clients. Unit tests covered a runner timeout and preserved partial output.
+  - End-to-end lab SSH acceptance passed with separate appliance and Samba member containers. The root dispatcher checked the synthetic disabled GUID and SID over trusted LDAPS. A wrong host key left the attempt unknown, the member refused a request outside its SID allowlist, and retrying with the pinned key reached the forced command and recorded the verified disconnect. The unrelated reader stayed connected.
+  - Locally built and verified candidate `0.1.0-off.20261127`. The ISO checksum passed, the boot catalog has BIOS and UEFI entries, and the panel binary and offboarding files matched the build inputs. Both focused VM installs passed. Each exercised the packaged guard against an enabled and a disabled managed account, verified the SID returned from Samba, and confirmed the image ships without site-specific offboarding policy.
+- [ ] Review the real service mappings and provision the restricted member transport before production offboarding acceptance.
+- [x] Add the root-only Gitea browser sign-out command after verified targeted credential revocation. The command checks the pinned memory-session SQLite configuration and holds the Gitea maintenance lock shared with backup, restore and Compose start/stop. It records whether cleanup completed and whether Gitea came back healthy.
+  - The isolated Gitea lab rejected old ordinary and remembered cookies after re-enabling the target and preserved an unrelated API token. A separate live Docker fixture verified stop, cleanup and healthy restart. An injected cleanup failure left the cleanup step unknown and still restored Gitea to healthy.
+- [x] Verify browser sign-out and the maintenance lock on a fresh BIOS install of local amd64 candidate `0.1.0-sign.20261127` (2026-11-27).
+  - The installed command verified targeted credential revocation and refused office-wide sign-out without confirmation or under the legacy remembered-login policy. The legacy policy refusal left Gitea running.
+  - A held maintenance lock blocked both sign-out and backup while the browser session stayed usable. After the lock was released, the explicit retry cleared remembered logins, restarted Gitea, and recorded a healthy result. Old ordinary and remembered cookies were rejected, and an unrelated API token still worked.
+  - The isolated `sessions` and `live-smb` labs passed again on 2026-11-26. Gitea rejected old browser cookies, API tokens, and SSH keys after re-enabling the synthetic account. The SMB member closed the target session after disablement or group removal while the unrelated reader stayed connected.
+  - The root-only `console-job-offboarding-plan` command reviews explicit SMB and Gitea mappings against a completed directory disable record. The review binds by directory GUID, refuses stale names and duplicate service accounts, and reports unmapped services.
+  - Revised synthetic service checks passed on 2026-11-27. Gitea refused a stale account ID, retained separate sign-in, token and SSH-key results across an interrupted step, and verified revocation on retry. The Samba member verified its role and the directory SID before disconnecting the target and preserving the live reader.
+- [x] Add a root-only offboarding history bound to the completed directory disable. Record each SMB or Gitea attempt before dispatch, retain partial results and explicit retries, and reject stale or conflicting receipts. Keep the directory journal format compatible with earlier builds.
+  - Linux acceptance used receipts from the isolated SMB and Gitea lab. The history retained the interrupted SSH-key step across command invocations and recorded a verified retry without overwriting the original attempt. The previous Linux panel read the same directory record and left both files unchanged.
+
+Lab enrollment and the existing management and journal drop-ins are prerequisites
+for the account changes preview. The additional `directory-writes.conf` drop-in
+for each service opts in the console and worker separately. These drop-ins are
+outside the appliance image's default startup configuration.
+
+Membership editing requires a root-owned `/etc/smolofis/managed-groups.json`
+readable by the console (mode 0644). Use a JSON array of up to 64 distinct
+lowercase, 32-character hex GUIDs. Convert each office group's canonical Samba
+`objectGUID` with Python's `uuid.UUID(guid).bytes_le.hex()`. Approve only groups
+that can grant ordinary office access. The worker checks that each target is
+a local global security group with no parent groups and refuses the console's
+administrator group. Without the policy file, People shows the read-only group
+inventory. Removing a group from the policy also protects its current members
+from console changes until a local administrator resolves their membership.

@@ -27,6 +27,11 @@ enum Phase {
 #[serde(rename_all = "snake_case")]
 enum Kind {
     MachineIdentityCheck,
+    DirectoryAccountCreate,
+    DirectoryAccountReset,
+    DirectoryAccountDisable,
+    DirectoryGroupAdd,
+    DirectoryGroupRemove,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -35,6 +40,14 @@ enum Outcome {
     IdentityVerified,
     IdentityUnavailable,
     IdentityMismatch,
+    AccountCreated,
+    AccountAlreadyExists,
+    AccountRejected,
+    PasswordReset,
+    AccountDisabled,
+    GroupMemberAdded,
+    GroupMemberRemoved,
+    AccountProtected,
     Interrupted,
 }
 
@@ -55,6 +68,12 @@ struct Operation {
     actor_guid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     requester_uid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_guid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<crate::admin_worker::GroupInput>,
     transitions: Vec<Transition>,
     outcome: Option<Outcome>,
 }
@@ -62,6 +81,15 @@ struct Operation {
 impl Operation {
     fn phase(&self) -> Phase {
         self.transitions.last().expect("validated operation").phase
+    }
+
+    fn disabled_target(&self) -> Option<(&str, &str)> {
+        if self.kind != Kind::DirectoryAccountDisable
+            || self.outcome != Some(Outcome::AccountDisabled)
+        {
+            return None;
+        }
+        Some((self.target_guid.as_deref()?, self.target.as_deref()?))
     }
 
     fn validate(&self) -> Result<()> {
@@ -93,15 +121,99 @@ impl Operation {
             "invalid operation transition sequence"
         );
         anyhow::ensure!(
+            match self.kind {
+                Kind::DirectoryGroupAdd | Kind::DirectoryGroupRemove => self
+                    .group
+                    .as_ref()
+                    .is_some_and(crate::admin_worker::GroupInput::valid),
+                _ => self.group.is_none(),
+            },
+            "invalid group operation target"
+        );
+        anyhow::ensure!(
+            match self.kind {
+                Kind::MachineIdentityCheck => self.target.is_none() && self.target_guid.is_none(),
+                Kind::DirectoryAccountCreate
+                | Kind::DirectoryAccountReset
+                | Kind::DirectoryAccountDisable
+                | Kind::DirectoryGroupAdd
+                | Kind::DirectoryGroupRemove =>
+                    self.actor_guid.is_some()
+                        && match self.kind {
+                            Kind::DirectoryAccountReset
+                            | Kind::DirectoryAccountDisable
+                            | Kind::DirectoryGroupAdd
+                            | Kind::DirectoryGroupRemove =>
+                                self.target_guid.as_deref().is_some_and(valid_guid),
+                            _ => self.target_guid.is_none(),
+                        }
+                        && self
+                            .target
+                            .as_deref()
+                            .is_some_and(crate::directory::valid_username),
+            },
+            "invalid operation target"
+        );
+        anyhow::ensure!(
             matches!(
-                (self.phase(), self.outcome),
-                (Phase::Queued | Phase::Running, None)
-                    | (Phase::Succeeded, Some(Outcome::IdentityVerified))
+                (self.kind, self.phase(), self.outcome),
+                (_, Phase::Queued | Phase::Running, None)
                     | (
+                        Kind::MachineIdentityCheck,
+                        Phase::Succeeded,
+                        Some(Outcome::IdentityVerified)
+                    )
+                    | (
+                        Kind::MachineIdentityCheck,
                         Phase::Failed,
                         Some(Outcome::IdentityUnavailable | Outcome::IdentityMismatch)
                     )
-                    | (Phase::Unknown, Some(Outcome::Interrupted))
+                    | (
+                        Kind::DirectoryAccountCreate,
+                        Phase::Succeeded,
+                        Some(Outcome::AccountCreated)
+                    )
+                    | (
+                        Kind::DirectoryAccountCreate,
+                        Phase::Failed,
+                        Some(Outcome::AccountAlreadyExists | Outcome::AccountRejected)
+                    )
+                    | (
+                        Kind::DirectoryAccountReset,
+                        Phase::Succeeded,
+                        Some(Outcome::PasswordReset)
+                    )
+                    | (
+                        Kind::DirectoryAccountReset,
+                        Phase::Failed,
+                        Some(Outcome::AccountRejected | Outcome::AccountProtected)
+                    )
+                    | (
+                        Kind::DirectoryAccountDisable,
+                        Phase::Succeeded,
+                        Some(Outcome::AccountDisabled)
+                    )
+                    | (
+                        Kind::DirectoryAccountDisable,
+                        Phase::Failed,
+                        Some(Outcome::AccountProtected | Outcome::AccountRejected)
+                    )
+                    | (
+                        Kind::DirectoryGroupAdd,
+                        Phase::Succeeded,
+                        Some(Outcome::GroupMemberAdded)
+                    )
+                    | (
+                        Kind::DirectoryGroupRemove,
+                        Phase::Succeeded,
+                        Some(Outcome::GroupMemberRemoved)
+                    )
+                    | (
+                        Kind::DirectoryGroupAdd | Kind::DirectoryGroupRemove,
+                        Phase::Failed,
+                        Some(Outcome::AccountProtected | Outcome::AccountRejected)
+                    )
+                    | (_, Phase::Unknown, Some(Outcome::Interrupted))
             ),
             "inconsistent operation outcome"
         );
@@ -149,12 +261,21 @@ impl Journal {
     }
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 pub(crate) fn valid_guid(guid: &str) -> bool {
     guid.len() == 32 && guid.bytes().all(|byte| byte.is_ascii_hexdigit()) && guid != "0".repeat(32)
+}
+
+pub(crate) fn confirmed_disabled_identity(
+    result: &serde_json::Value,
+) -> Option<crate::directory::Identity> {
+    let operation = Operation::deserialize(result).ok()?;
+    operation.validate().ok()?;
+    let (guid, _) = operation.disabled_target()?;
+    crate::directory::Identity::from_guid(guid)
 }
 
 fn timestamp() -> Result<u128> {
@@ -179,6 +300,26 @@ fn protected_file(path: &Path, uid: u32) -> Result<fs::Metadata> {
         "unsafe operation journal file"
     );
     Ok(metadata)
+}
+
+fn write_protected_file(base: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    let temporary = base.join(format!(".journal-{}", random_id()?));
+    let result = (|| -> Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&temporary, base.join(name))?;
+        File::open(base)?.sync_all()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
 }
 
 struct Store {
@@ -251,31 +392,23 @@ impl Store {
             bytes.len() as u64 <= MAX_BYTES,
             "operation journal exceeds capacity"
         );
-        let temporary = self.base.join(format!(".journal-{}", random_id()?));
-        let result = (|| -> Result<()> {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&temporary)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            fs::rename(&temporary, self.base.join("journal.json"))?;
-            File::open(&self.base)?.sync_all()?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(temporary);
-        }
-        result.context("journal commit uncertain; inspect operation status before retrying")
+        write_protected_file(&self.base, "journal.json", &bytes)
+            .context("journal commit uncertain; inspect operation status before retrying")
     }
 
     #[cfg(test)]
     fn enqueue(&mut self) -> Result<String> {
-        self.enqueue_as(None)
+        self.enqueue_as(None, Kind::MachineIdentityCheck, None, None, None)
     }
 
-    fn enqueue_as(&mut self, actor: Option<(&str, u32)>) -> Result<String> {
+    fn enqueue_as(
+        &mut self,
+        actor: Option<(&str, u32)>,
+        kind: Kind,
+        target: Option<&str>,
+        target_guid: Option<&str>,
+        group: Option<crate::admin_worker::GroupInput>,
+    ) -> Result<String> {
         if let Some((guid, uid)) = actor {
             anyhow::ensure!(valid_guid(guid) && uid != 0, "invalid directory actor");
         }
@@ -294,10 +427,13 @@ impl Store {
         let id = random_id()?;
         self.journal.operations.push(Operation {
             id: id.clone(),
-            kind: Kind::MachineIdentityCheck,
+            kind,
             actor_uid: 0,
             actor_guid: actor.map(|(guid, _)| guid.to_ascii_lowercase()),
             requester_uid: actor.map(|(_, uid)| uid),
+            target: target.map(str::to_owned),
+            target_guid: target_guid.map(str::to_ascii_lowercase),
+            group,
             transitions: vec![Transition {
                 phase: Phase::Queued,
                 timestamp_ms: timestamp()?,
@@ -420,15 +556,45 @@ fn check_identity() -> Outcome {
     }
 }
 
-fn execute(base: &Path, actor: Option<(&str, u32)>) -> Result<Operation> {
+fn execute(
+    base: &Path,
+    actor: Option<(&str, u32)>,
+    account: Option<(
+        crate::admin_worker::Operation,
+        &crate::admin_worker::AccountInput,
+    )>,
+) -> Result<Operation> {
     let mut store = Store::open(base)?;
-    let id = store.enqueue_as(actor)?;
+    use crate::admin_worker::Operation as Action;
+    let kind = match account {
+        None => Kind::MachineIdentityCheck,
+        Some((Action::AccountCreate, _)) => Kind::DirectoryAccountCreate,
+        Some((Action::AccountReset, _)) => Kind::DirectoryAccountReset,
+        Some((Action::AccountDisable, _)) => Kind::DirectoryAccountDisable,
+        Some((Action::GroupAdd, _)) => Kind::DirectoryGroupAdd,
+        Some((Action::GroupRemove, _)) => Kind::DirectoryGroupRemove,
+        _ => anyhow::bail!("invalid account operation"),
+    };
+    let id = store.enqueue_as(
+        actor,
+        kind,
+        account.map(|(_, input)| input.username.as_str()),
+        account.and_then(|(_, input)| input.guid.as_deref()),
+        account.and_then(|(_, input)| input.group.clone()),
+    )?;
     store.advance(&id, Phase::Running, None)?;
-    let outcome = check_identity();
-    let phase = if outcome == Outcome::IdentityVerified {
-        Phase::Succeeded
-    } else {
-        Phase::Failed
+    let outcome = account.map_or_else(check_identity, |(action, input)| {
+        change_directory_account(action, input)
+    });
+    let phase = match outcome {
+        Outcome::IdentityVerified
+        | Outcome::AccountCreated
+        | Outcome::PasswordReset
+        | Outcome::AccountDisabled
+        | Outcome::GroupMemberAdded
+        | Outcome::GroupMemberRemoved => Phase::Succeeded,
+        Outcome::Interrupted => Phase::Unknown,
+        _ => Phase::Failed,
     };
     store.advance(&id, phase, Some(outcome))?;
     store
@@ -439,15 +605,78 @@ fn execute(base: &Path, actor: Option<(&str, u32)>) -> Result<Operation> {
         .context("operation missing")
 }
 
+fn change_directory_account(
+    action: crate::admin_worker::Operation,
+    account: &crate::admin_worker::AccountInput,
+) -> Outcome {
+    use crate::admin_worker::Operation as Action;
+    use std::process::{Command, Stdio};
+    let command = match action {
+        Action::AccountCreate => "account-create",
+        Action::AccountReset => "account-reset",
+        Action::AccountDisable => "account-disable",
+        Action::GroupAdd => "group-add",
+        Action::GroupRemove => "group-remove",
+        _ => return Outcome::Interrupted,
+    };
+    let execute = || -> Result<Option<i32>> {
+        let body = zeroize::Zeroizing::new(serde_json::to_vec(account)?);
+        let mut child = Command::new("/usr/bin/timeout")
+            .args([
+                "--kill-after=1s",
+                "10s",
+                "/usr/bin/python3",
+                "-I",
+                "/usr/local/lib/smolofis/directory-bootstrap.py",
+                command,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let write = child
+            .stdin
+            .take()
+            .context("missing account request pipe")
+            .and_then(|mut stdin| Ok(stdin.write_all(&body)?));
+        let status = child.wait()?;
+        write?;
+        Ok(status.code())
+    };
+    match execute() {
+        Ok(Some(0)) if matches!(action, Action::AccountReset) => Outcome::PasswordReset,
+        Ok(Some(0)) if matches!(action, Action::AccountDisable) => Outcome::AccountDisabled,
+        Ok(Some(0)) if matches!(action, Action::GroupAdd) => Outcome::GroupMemberAdded,
+        Ok(Some(0)) if matches!(action, Action::GroupRemove) => Outcome::GroupMemberRemoved,
+        Ok(Some(0)) => Outcome::AccountCreated,
+        Ok(Some(5)) if !matches!(action, Action::AccountCreate) => Outcome::AccountProtected,
+        Ok(Some(3)) => Outcome::AccountAlreadyExists,
+        Ok(Some(4)) => Outcome::AccountRejected,
+        _ => Outcome::Interrupted,
+    }
+}
+
 pub(crate) fn worker_ready(base: &Path) -> Result<()> {
     crate::enrollment::require_root()?;
     let _store = Store::open(base)?;
     Ok(())
 }
 
-pub(crate) fn worker_run(base: &Path, guid: &str, uid: u32) -> Result<serde_json::Value> {
+pub(crate) fn worker_run(
+    base: &Path,
+    guid: &str,
+    uid: u32,
+    account: Option<(
+        crate::admin_worker::Operation,
+        &crate::admin_worker::AccountInput,
+    )>,
+) -> Result<serde_json::Value> {
     crate::enrollment::require_root()?;
-    Ok(serde_json::to_value(execute(base, Some((guid, uid)))?)?)
+    Ok(serde_json::to_value(execute(
+        base,
+        Some((guid, uid)),
+        account,
+    )?)?)
 }
 
 pub(crate) fn worker_read(base: &Path, id: Option<&str>) -> Result<serde_json::Value> {
@@ -467,6 +696,138 @@ pub(crate) fn worker_read(base: &Path, id: Option<&str>) -> Result<serde_json::V
     }
 }
 
+fn read_offboarding_history(
+    base: &Path,
+    name: &str,
+) -> Result<Option<crate::offboarding_history::History>> {
+    use crate::offboarding_history::MAX_BYTES;
+    let path = base.join(name);
+    let metadata = match protected_file(&path, 0) {
+        Ok(metadata) => metadata,
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            return Ok(None)
+        }
+        Err(error) => return Err(error),
+    };
+    let file = File::open(path)?;
+    let opened = file.metadata()?;
+    anyhow::ensure!(
+        metadata.ino() == opened.ino() && metadata.dev() == opened.dev(),
+        "offboarding history changed while opening"
+    );
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        bytes.len() as u64 <= MAX_BYTES,
+        "offboarding history exceeds capacity"
+    );
+    Ok(Some(
+        serde_json::from_slice(&bytes).context("invalid offboarding history")?,
+    ))
+}
+
+fn offboarding_command(action: &str, base: &Path, id: &str, extra: &[String]) -> Result<()> {
+    use crate::offboarding_history::{History, Service, Submission, MAX_BYTES, MAX_RECEIPT_BYTES};
+    enum Request<'a> {
+        Plan,
+        Status,
+        Begin(Service, Option<&'a str>),
+        Record(Submission),
+    }
+    let request = match (action, extra) {
+        ("--operation-offboarding-plan", []) => Request::Plan,
+        ("--operation-offboarding-status", []) => Request::Status,
+        ("--operation-offboarding-begin", [service, retry @ ..]) if retry.len() <= 1 => {
+            Request::Begin(Service::parse(service)?, retry.first().map(String::as_str))
+        }
+        ("--operation-offboarding-record", []) => {
+            let mut bytes = Vec::new();
+            std::io::stdin()
+                .take(MAX_RECEIPT_BYTES + 1)
+                .read_to_end(&mut bytes)?;
+            anyhow::ensure!(
+                bytes.len() as u64 <= MAX_RECEIPT_BYTES,
+                "offboarding receipt exceeds capacity"
+            );
+            Request::Record(serde_json::from_slice(&bytes).context("invalid offboarding receipt")?)
+        }
+        _ => anyhow::bail!(
+            "offboarding requires an operation ID and, for begin, a service and optional retry ID"
+        ),
+    };
+    anyhow::ensure!(valid_id(id), "operation ID requires 64 hex characters");
+    let store = Store::open(base)?;
+    let operation = store
+        .journal
+        .operations
+        .iter()
+        .find(|operation| operation.id.eq_ignore_ascii_case(id))
+        .context("unknown operation ID")?;
+    let (guid, username) = operation
+        .disabled_target()
+        .context("offboarding needs a completed account disable")?;
+    let id = &operation.id;
+    if matches!(request, Request::Plan) {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(
+                &crate::offboarding::review(id, guid, username)?.report()
+            )?
+        );
+        return Ok(());
+    }
+    let name = format!("offboarding-{}.json", id.to_ascii_lowercase());
+    let history = read_offboarding_history(base, &name)?;
+    if let Some(history) = &history {
+        history.validate(id, guid, username)?;
+    }
+    if matches!(request, Request::Status) {
+        let report = history.map_or_else(
+            || serde_json::json!({"version": 1, "directory_operation": id, "state": "not_started"}),
+            |history| history.report(),
+        );
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    let mut history = match (history, &request) {
+        (Some(history), _) => history,
+        (None, Request::Begin(..)) => History::new(crate::offboarding::review(id, guid, username)?),
+        _ => anyhow::bail!("offboarding has no recorded attempts"),
+    };
+    let (report, changed) = match request {
+        Request::Begin(service, retry) => {
+            let attempt = random_id()?;
+            history.begin(service, attempt.clone(), retry, timestamp()?)?;
+            (
+                serde_json::json!({"attempt_id": attempt, "service": service, "history": history.report()}),
+                true,
+            )
+        }
+        Request::Record(submission) => {
+            let changed = history.record(submission, timestamp()?)?;
+            (history.report(), changed)
+        }
+        _ => unreachable!(),
+    };
+    if changed {
+        history.validate(id, guid, username)?;
+        let bytes = serde_json::to_vec_pretty(&history)?;
+        anyhow::ensure!(
+            bytes.len() as u64 <= MAX_BYTES,
+            "offboarding history exceeds capacity"
+        );
+        write_protected_file(base, &name, &bytes)
+            .context("offboarding commit uncertain; inspect offboarding status before retrying")?;
+    }
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(())
+}
+
 pub fn command(args: &[String]) -> Result<()> {
     crate::enrollment::require_root()?;
     match args {
@@ -475,7 +836,7 @@ pub fn command(args: &[String]) -> Result<()> {
             println!("{{\"version\":1,\"initialized\":true}}");
         }
         [action, base] if action == "--operation-run" => {
-            let operation = execute(Path::new(base), None)?;
+            let operation = execute(Path::new(base), None, None)?;
             println!("{}", serde_json::to_string_pretty(&operation)?);
             anyhow::ensure!(operation.phase() == Phase::Succeeded, "Operation {} failed; inspect its recorded outcome", operation.id);
         }
@@ -494,7 +855,10 @@ pub fn command(args: &[String]) -> Result<()> {
             let operation = store.journal.operations.iter().find(|operation| operation.id.eq_ignore_ascii_case(id)).context("unknown operation ID")?;
             println!("{}", serde_json::to_string_pretty(operation)?);
         }
-        _ => anyhow::bail!("usage: --operation-init|--operation-run|--operation-recover|--operation-list /absolute/journal-directory | --operation-status /absolute/journal-directory operation-id"),
+        [action, base, id, extra @ ..] if action.starts_with("--operation-offboarding-") => {
+            offboarding_command(action, Path::new(base), id, extra)?;
+        }
+        _ => anyhow::bail!("usage: --operation-init|--operation-run|--operation-recover|--operation-list /absolute/journal-directory | --operation-status|--operation-offboarding-plan|--operation-offboarding-status|--operation-offboarding-begin|--operation-offboarding-record /absolute/journal-directory operation-id [service [retry-id]]"),
     }
     Ok(())
 }
@@ -503,6 +867,109 @@ pub fn command(args: &[String]) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn journal_records_account_target_and_typed_outcome() {
+        let (fixture, uid) = fixture();
+        let mut store = Store::open_checked(&fixture.0, uid).unwrap();
+        let id = store
+            .enqueue_as(
+                Some((&"ab".repeat(16), 65534)),
+                Kind::DirectoryAccountCreate,
+                Some("office-user"),
+                None,
+                None,
+            )
+            .unwrap();
+        store.advance(&id, Phase::Running, None).unwrap();
+        assert!(store
+            .advance(&id, Phase::Succeeded, Some(Outcome::IdentityVerified))
+            .is_err());
+        store
+            .advance(&id, Phase::Succeeded, Some(Outcome::AccountCreated))
+            .unwrap();
+        let record = serde_json::to_value(store.journal.operations.last().unwrap()).unwrap();
+        assert_eq!(record["target"], "office-user");
+        assert_eq!(record["kind"], "directory_account_create");
+        assert_eq!(record["outcome"], "account_created");
+        assert!(record.get("password").is_none());
+
+        let guid = "cd".repeat(16);
+        let id = store
+            .enqueue_as(
+                Some((&"ab".repeat(16), 65534)),
+                Kind::DirectoryAccountReset,
+                Some("office-user"),
+                Some(&guid),
+                None,
+            )
+            .unwrap();
+        store.advance(&id, Phase::Running, None).unwrap();
+        store
+            .advance(&id, Phase::Succeeded, Some(Outcome::PasswordReset))
+            .unwrap();
+        let record = serde_json::to_value(store.journal.operations.last().unwrap()).unwrap();
+        assert_eq!(record["kind"], "directory_account_reset");
+        assert_eq!(record["target_guid"], guid);
+        assert!(record.get("password").is_none());
+        assert!(confirmed_disabled_identity(&record).is_none());
+
+        let id = store
+            .enqueue_as(
+                Some((&"ab".repeat(16), 65534)),
+                Kind::DirectoryAccountDisable,
+                Some("office-user"),
+                Some(&guid),
+                None,
+            )
+            .unwrap();
+        store.advance(&id, Phase::Running, None).unwrap();
+        assert!(store
+            .advance(&id, Phase::Succeeded, Some(Outcome::PasswordReset))
+            .is_err());
+        store
+            .advance(&id, Phase::Succeeded, Some(Outcome::AccountDisabled))
+            .unwrap();
+        let record = serde_json::to_value(store.journal.operations.last().unwrap()).unwrap();
+        assert_eq!(record["kind"], "directory_account_disable");
+        assert_eq!(record["target_guid"], guid);
+        assert_eq!(record["outcome"], "account_disabled");
+        assert!(
+            confirmed_disabled_identity(&record) == Some(crate::directory::Identity([0xcd; 16]))
+        );
+        let mut invalid = record;
+        invalid["outcome"] = serde_json::json!("interrupted");
+        assert!(confirmed_disabled_identity(&invalid).is_none());
+
+        let group = crate::admin_worker::GroupInput {
+            guid: "de".repeat(16),
+            name: "Office staff".into(),
+        };
+        let id = store
+            .enqueue_as(
+                Some((&"ab".repeat(16), 65534)),
+                Kind::DirectoryGroupAdd,
+                Some("office-user"),
+                Some(&guid),
+                Some(group.clone()),
+            )
+            .unwrap();
+        store.advance(&id, Phase::Running, None).unwrap();
+        assert!(store
+            .advance(&id, Phase::Succeeded, Some(Outcome::GroupMemberRemoved))
+            .is_err());
+        store
+            .advance(&id, Phase::Succeeded, Some(Outcome::GroupMemberAdded))
+            .unwrap();
+        drop(store);
+        let reopened = Store::open_checked(&fixture.0, uid).unwrap();
+        let record = serde_json::to_value(reopened.journal.operations.last().unwrap()).unwrap();
+        assert_eq!(record["kind"], "directory_group_add");
+        assert_eq!(record["target_guid"], guid);
+        assert_eq!(record["group"]["guid"], group.guid);
+        assert_eq!(record["group"]["name"], group.name);
+        assert_eq!(record["outcome"], "group_member_added");
+    }
 
     struct Fixture(PathBuf);
     impl Drop for Fixture {
@@ -574,9 +1041,33 @@ mod tests {
     fn worker_attribution_preserves_legacy_root_records_and_rejects_partial_or_invalid_actors() {
         let (fixture, uid) = fixture();
         let mut store = Store::open_checked(&fixture.0, uid).unwrap();
-        assert!(store.enqueue_as(Some(("bad", 65534))).is_err());
-        assert!(store.enqueue_as(Some((&"ab".repeat(16), 0))).is_err());
-        let id = store.enqueue_as(Some((&"AB".repeat(16), 65534))).unwrap();
+        assert!(store
+            .enqueue_as(
+                Some(("bad", 65534)),
+                Kind::MachineIdentityCheck,
+                None,
+                None,
+                None
+            )
+            .is_err());
+        assert!(store
+            .enqueue_as(
+                Some((&"ab".repeat(16), 0)),
+                Kind::MachineIdentityCheck,
+                None,
+                None,
+                None
+            )
+            .is_err());
+        let id = store
+            .enqueue_as(
+                Some((&"AB".repeat(16), 65534)),
+                Kind::MachineIdentityCheck,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
         store.advance(&id, Phase::Running, None).unwrap();
         store
             .advance(&id, Phase::Succeeded, Some(Outcome::IdentityVerified))

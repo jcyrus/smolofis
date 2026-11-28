@@ -73,6 +73,7 @@ struct Store {
     sessions: HashMap<[u8; 32], Session>,
     attempts: HashMap<String, Attempt>,
     global: Attempt,
+    last_revocation: Option<Instant>,
 }
 
 pub struct Auth {
@@ -184,6 +185,7 @@ impl Auth {
                     start: Instant::now(),
                     count: 0,
                 },
+                last_revocation: None,
             }),
             slots: tokio::sync::Semaphore::new(8),
         })
@@ -268,16 +270,7 @@ impl Auth {
         {
             Ok(Ok(true)) => (),
             Ok(Ok(false)) => {
-                self.store
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .sessions
-                    .remove(&digest);
-                tracing::info!(
-                    event = "session_revoked",
-                    "administrator access no longer authorized"
-                );
-                self.record(crate::audit::Event::SessionRevoked, Some(&session.identity))?;
+                self.revoke_sessions(&session.identity)?;
                 return Err(StatusCode::UNAUTHORIZED);
             }
             _ => return Err(StatusCode::SERVICE_UNAVAILABLE),
@@ -296,6 +289,23 @@ impl Auth {
         }
         current.last_used = Instant::now();
         Ok((token, session))
+    }
+
+    pub(crate) fn revoke_sessions(&self, identity: &Identity) -> Result<(), StatusCode> {
+        let removed = {
+            let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+            store.last_revocation = Some(Instant::now());
+            let previous = store.sessions.len();
+            store
+                .sessions
+                .retain(|_, session| &session.identity != identity);
+            previous != store.sessions.len()
+        };
+        if removed {
+            tracing::info!(event = "session_revoked", "administrator sessions revoked");
+            self.record(crate::audit::Event::SessionRevoked, Some(identity))?;
+        }
+        Ok(())
     }
 
     fn record(
@@ -348,6 +358,20 @@ pub async fn verify_first_admin(
 }
 
 impl Auth {
+    pub(crate) async fn directory_inventory(
+        &self,
+        admin: &VerifiedAdmin,
+    ) -> Result<crate::directory::Inventory, ()> {
+        let _slot = self.slots.try_acquire().map_err(|_| ())?;
+        let inventory = tokio::time::timeout(DIRECTORY_TIMEOUT, self.directory.inventory())
+            .await
+            .map_err(|_| ())??;
+        if self.generation().map_err(|_| ())? != admin.generation {
+            return Err(());
+        }
+        Ok(inventory)
+    }
+
     pub(crate) fn authorize_operation(
         &self,
         headers: &HeaderMap,
@@ -511,6 +535,7 @@ async fn login(
     let Ok(_slot) = auth.slots.try_acquire() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    let started = Instant::now();
     let identity = match tokio::time::timeout(
         DIRECTORY_TIMEOUT,
         auth.directory.authenticate(&input.username, &password),
@@ -538,6 +563,13 @@ async fn login(
     }
     {
         let mut store = auth.store.lock().unwrap_or_else(|e| e.into_inner());
+        // An authentication already in flight must not publish a cookie after revocation.
+        if store
+            .last_revocation
+            .is_some_and(|revoked| revoked >= started)
+        {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         store.sessions.retain(|_, session| {
             session.generation == generation
                 && now.duration_since(session.last_used) < IDLE
@@ -618,8 +650,55 @@ async fn logout(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU8, Ordering};
-    struct FakeDirectory(AtomicU8);
+    #[derive(Default)]
+    struct LoginGate {
+        authenticated: tokio::sync::Notify,
+        finish: tokio::sync::Notify,
+    }
+
+    struct FakeDirectory(AtomicU8, AtomicU8, Option<LoginGate>);
+    impl FakeDirectory {
+        fn ready() -> Self {
+            Self(AtomicU8::new(1), AtomicU8::new(1), None)
+        }
+    }
     impl Directory for FakeDirectory {
+        fn inventory(&self) -> crate::directory::Outcome<'_, crate::directory::Inventory> {
+            use crate::directory::{Account, Inventory};
+            Box::pin(async move {
+                match self.1.load(Ordering::SeqCst) {
+                    0 => Ok(Inventory {
+                        accounts: Vec::new(),
+                        groups: Vec::new(),
+                        managed_groups: Vec::new(),
+                        limited: false,
+                    }),
+                    1 => Ok(Inventory {
+                        accounts: vec![
+                            Account {
+                                name: "<example>".into(),
+                                enabled: false,
+                                managed_guid: None,
+                                memberships: Vec::new(),
+                            },
+                            Account {
+                                name: "office-example".into(),
+                                enabled: true,
+                                managed_guid: Some("cd".repeat(16)),
+                                memberships: vec!["Office staff".into()],
+                            },
+                        ],
+                        groups: vec!["Office staff".into()],
+                        managed_groups: vec![crate::admin_worker::GroupInput {
+                            guid: "de".repeat(16),
+                            name: "Office staff".into(),
+                        }],
+                        limited: true,
+                    }),
+                    _ => Err(()),
+                }
+            })
+        }
         fn authenticate<'a>(
             &'a self,
             username: &'a str,
@@ -627,14 +706,19 @@ mod tests {
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Identity, ()>> + Send + 'a>>
         {
             Box::pin(async move {
-                if username == "admin"
-                    && password == "correct"
-                    && self.0.load(Ordering::SeqCst) == 1
-                {
-                    Ok(Identity([7; 16]))
-                } else {
-                    Err(())
+                if password != "correct" || self.0.load(Ordering::SeqCst) != 1 {
+                    return Err(());
                 }
+                let identity = match username {
+                    "admin" => Ok(Identity([7; 16])),
+                    "other-admin" => Ok(Identity([8; 16])),
+                    _ => Err(()),
+                }?;
+                if let Some(gate) = &self.2 {
+                    gate.authenticated.notify_one();
+                    gate.finish.notified().await;
+                }
+                Ok(identity)
             })
         }
         fn authorized<'a>(
@@ -667,14 +751,14 @@ mod tests {
         async fn start() -> Self {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let origin = format!("http://{}", listener.local_addr().unwrap());
-            let directory = Arc::new(FakeDirectory(AtomicU8::new(1)));
+            let directory = Arc::new(FakeDirectory::ready());
             let auth = Arc::new(Auth::new(origin.clone(), directory.clone()).unwrap());
             let app = Router::new()
                 .route("/", get(|| async { "private" }))
                 .route("/api/state", get(crate::handlers::api_state))
                 .route("/healthz", get(|| async { "ok" }))
                 .merge(crate::console::routes(true, true))
-                .merge(crate::management::routes())
+                .merge(crate::management::routes(true))
                 .merge(routes())
                 .layer(axum::middleware::from_fn(guard))
                 .layer(Extension(auth.clone()))
@@ -705,6 +789,9 @@ mod tests {
             self.login_replacing("").await
         }
         async fn login_replacing(&self, existing: &str) -> String {
+            self.login_as("admin", existing).await
+        }
+        async fn login_as(&self, username: &str, existing: &str) -> String {
             let page = self.request("/auth/login", "").await;
             // Native form POSTs need this policy to preserve their Origin.
             assert_eq!(page.headers()[header::REFERRER_POLICY], "same-origin");
@@ -717,7 +804,7 @@ mod tests {
                 .to_owned();
             let csrf = cookie.split_once('=').unwrap().1;
             let body = url::form_urlencoded::Serializer::new(String::new())
-                .append_pair("username", "admin")
+                .append_pair("username", username)
                 .append_pair("password", "correct")
                 .append_pair("csrf", csrf)
                 .finish();
@@ -743,6 +830,60 @@ mod tests {
             assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
             cookie.split(';').next().unwrap().to_owned()
         }
+    }
+
+    #[tokio::test]
+    async fn people_inventory_requires_auth_and_reports_distinct_results() {
+        let server = Server::start().await;
+        let anonymous = server.request("/console/people", "").await;
+        assert_eq!(anonymous.status(), StatusCode::SEE_OTHER);
+        let cookie = server.login().await;
+        let populated = server.request("/console/people", &cookie).await;
+        assert_eq!(populated.status(), StatusCode::OK);
+        assert_eq!(populated.headers()[header::CACHE_CONTROL], "no-store");
+        let html = populated.text().await.unwrap();
+        for value in [
+            "&#60;example&#62;",
+            "Office staff",
+            "Disabled",
+            "partial list",
+        ] {
+            assert!(html.contains(value), "missing {value}");
+        }
+        assert!(!html.contains("<example>"));
+        server.directory.1.store(0, Ordering::SeqCst);
+        let empty = server.request("/console/people", &cookie).await;
+        assert_eq!(empty.status(), StatusCode::OK);
+        assert!(empty.text().await.unwrap().contains("No accounts found."));
+        server.directory.1.store(2, Ordering::SeqCst);
+        let unavailable = server.request("/console/people", &cookie).await;
+        assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(unavailable
+            .text()
+            .await
+            .unwrap()
+            .contains("Directory unavailable"));
+    }
+
+    #[tokio::test]
+    async fn account_create_checks_session_and_csrf_before_dispatch() {
+        let server = Server::start().await;
+        let body = serde_json::json!({"csrf": "0".repeat(64), "account": {
+            "username": "office-example", "password": "synthetic-example"
+        }});
+        let post = |cookie: &str| {
+            server
+                .client
+                .post(format!("{}/api/operations/account-create", server.origin))
+                .header(header::ORIGIN, &server.origin)
+                .header(header::COOKIE, cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(body.to_string())
+                .send()
+        };
+        assert_eq!(post("").await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        let cookie = server.login().await;
+        assert_eq!(post(&cookie).await.unwrap().status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
@@ -848,7 +989,7 @@ mod tests {
             let original_length = std::fs::metadata(&path).unwrap().len();
             let mut auth = Auth::new(
                 "http://127.0.0.1:8090".into(),
-                Arc::new(FakeDirectory(AtomicU8::new(1))),
+                Arc::new(FakeDirectory::ready()),
             )
             .unwrap();
             auth.audit = Some(crate::audit::Audit::from_test_file(file));
@@ -984,6 +1125,8 @@ mod tests {
     async fn directory_changes_revoke_sessions_without_resurrecting_them() {
         let server = Server::start().await;
         let cookie = server.login().await;
+        let dormant = server.login().await;
+        let other = server.login_as("other-admin", "").await;
         server.directory.0.store(2, Ordering::SeqCst);
         assert_eq!(
             server.request("/api/state", &cookie).await.status(),
@@ -1004,6 +1147,54 @@ mod tests {
             server.request("/api/state", &cookie).await.status(),
             StatusCode::UNAUTHORIZED
         );
+        assert_eq!(
+            server.request("/api/state", &dormant).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            server.request("/api/state", &other).await.status(),
+            StatusCode::OK
+        );
+        let fresh = server.login().await;
+        assert_eq!(
+            server.request("/api/state", &fresh).await.status(),
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn revocation_prevents_a_concurrent_login_from_issuing_a_cookie() {
+        let mut directory = FakeDirectory::ready();
+        directory.2 = Some(LoginGate::default());
+        let directory = Arc::new(directory);
+        let origin = "http://127.0.0.1:8091";
+        let auth = Arc::new(Auth::new(origin.to_owned(), directory.clone()).unwrap());
+        let csrf = "a".repeat(64);
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, origin.parse().unwrap());
+        headers.insert(
+            header::COOKIE,
+            format!("{LOGIN_COOKIE}={csrf}").parse().unwrap(),
+        );
+        let request = tokio::spawn(login(
+            Extension(auth.clone()),
+            headers,
+            Form(Login {
+                username: "admin".into(),
+                password: "correct".into(),
+                csrf,
+            }),
+        ));
+        let gate = directory.2.as_ref().unwrap();
+        tokio::time::timeout(DIRECTORY_TIMEOUT, gate.authenticated.notified())
+            .await
+            .unwrap();
+        auth.revoke_sessions(&Identity([7; 16])).unwrap();
+        gate.finish.notify_one();
+        let response = request.await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!response.headers().contains_key(header::SET_COOKIE));
+        assert!(auth.store.lock().unwrap().sessions.is_empty());
     }
 
     #[tokio::test]
@@ -1094,7 +1285,7 @@ mod tests {
 
     #[test]
     fn origin_and_throttling_are_bounded() {
-        let directory = Arc::new(FakeDirectory(AtomicU8::new(1)));
+        let directory = Arc::new(FakeDirectory::ready());
         for origin in [
             "http://office.test",
             "https://office.test/",

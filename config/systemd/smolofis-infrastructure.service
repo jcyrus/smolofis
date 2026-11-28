@@ -27,8 +27,8 @@ ExecStartPre=/usr/local/bin/smolofis-firstboot
 # Traefik first, so ports 80 and 443 answer while the stack comes up. Failure
 # here must not stop the stack; the panel stays reachable on port 8090.
 ExecStart=-/usr/bin/docker compose --project-name coolify-proxy --file /data/coolify/proxy/docker-compose.yml up --detach
-ExecStart=/usr/bin/docker compose --project-name smolofis up --detach --remove-orphans
-ExecStop=/usr/bin/docker compose --project-name smolofis stop
+ExecStart=/usr/bin/flock -w 180 /run/smolofis-gitea-maintenance.lock /usr/bin/docker compose --project-name smolofis up --detach --remove-orphans
+ExecStop=/usr/bin/flock -w 100 /run/smolofis-gitea-maintenance.lock /usr/bin/docker compose --project-name smolofis stop
 
 # First boot pulls ~2 GB of images on slow office links.
 TimeoutStartSec=1800

@@ -1,4 +1,4 @@
-//! Restricted local administration protocol. No mutation operations are enabled yet.
+//! Restricted local administration protocol.
 use anyhow::{bail, Context};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -13,6 +13,7 @@ use tokio::{
 
 const MAX_REQUEST_BYTES: usize = 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_CONNECTIONS: usize = 16;
 
 #[derive(Deserialize, Serialize)]
@@ -24,15 +25,89 @@ struct Request {
     actor_guid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<AccountInput>,
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AccountInput {
+    pub username: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<GroupInput>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GroupInput {
+    pub guid: String,
+    pub name: String,
+}
+
+impl GroupInput {
+    pub(crate) fn valid(&self) -> bool {
+        crate::operations::valid_guid(&self.guid)
+            && !self.name.is_empty()
+            && self.name.len() <= 128
+            && !self.name.chars().any(char::is_control)
+    }
+}
+
+impl Drop for AccountInput {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.password);
+    }
+}
+
+pub(crate) fn directory_writes_enabled() -> bool {
+    std::env::var("SMOLOFIS_DIRECTORY_WRITES").as_deref() == Ok("true")
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Operation {
     ProtocolStatus,
     IdentityCheck,
+    AccountCreate,
+    AccountReset,
+    AccountDisable,
+    GroupAdd,
+    GroupRemove,
     JobStatus,
     JobList,
+}
+
+impl Operation {
+    pub(crate) fn valid_account(self, account: &AccountInput, actor: &str) -> bool {
+        if !crate::directory::valid_username(&account.username) {
+            return false;
+        }
+        let password_valid = account.password.as_deref().is_some_and(|password| {
+            !password.is_empty() && password.len() <= 128 && !password.chars().any(char::is_control)
+        });
+        let target_valid = account.guid.as_deref().is_some_and(|guid| {
+            crate::operations::valid_guid(guid) && !guid.eq_ignore_ascii_case(actor)
+        });
+        match self {
+            Self::AccountCreate => {
+                password_valid && account.guid.is_none() && account.group.is_none()
+            }
+            Self::AccountReset => password_valid && target_valid && account.group.is_none(),
+            Self::AccountDisable => {
+                account.password.is_none() && target_valid && account.group.is_none()
+            }
+            Self::GroupAdd | Self::GroupRemove => {
+                account.password.is_none()
+                    && target_valid
+                    && account.group.as_ref().is_some_and(GroupInput::valid)
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -55,7 +130,13 @@ fn request(frame: &[u8]) -> Result<Request, &'static str> {
         .is_some_and(crate::operations::valid_guid);
     let valid = match request.operation {
         Operation::ProtocolStatus => request.actor_guid.is_none() && request.operation_id.is_none(),
-        Operation::IdentityCheck | Operation::JobList => actor && request.operation_id.is_none(),
+        Operation::IdentityCheck
+        | Operation::JobList
+        | Operation::AccountCreate
+        | Operation::AccountReset
+        | Operation::AccountDisable
+        | Operation::GroupAdd
+        | Operation::GroupRemove => actor && request.operation_id.is_none(),
         Operation::JobStatus => {
             actor
                 && request.operation_id.as_deref().is_some_and(|id| {
@@ -63,6 +144,19 @@ fn request(frame: &[u8]) -> Result<Request, &'static str> {
                 })
         }
     };
+    let valid = valid
+        && match request.operation {
+            Operation::AccountCreate
+            | Operation::AccountReset
+            | Operation::AccountDisable
+            | Operation::GroupAdd
+            | Operation::GroupRemove => request.account.as_ref().is_some_and(|account| {
+                request
+                    .operation
+                    .valid_account(account, request.actor_guid.as_deref().unwrap_or_default())
+            }),
+            _ => request.account.is_none(),
+        };
     if !valid {
         return Err("invalid_request");
     }
@@ -101,11 +195,24 @@ async fn dispatch(
         Err(status) => return response(status, None),
     };
     if matches!(request.operation, Operation::ProtocolStatus) {
-        return response("ok", None);
+        let mut reply = response("ok", None);
+        reply.mutations_enabled = base.is_some() && directory_writes_enabled();
+        return reply;
     }
     let Some(base) = base else {
         return response("operations_disabled", None);
     };
+    if matches!(
+        request.operation,
+        Operation::AccountCreate
+            | Operation::AccountReset
+            | Operation::AccountDisable
+            | Operation::GroupAdd
+            | Operation::GroupRemove
+    ) && !directory_writes_enabled()
+    {
+        return response("operations_disabled", None);
+    }
     let permit = match slots.try_acquire_owned() {
         Ok(permit) => permit,
         Err(_) => return response("unavailable", None),
@@ -116,10 +223,19 @@ async fn dispatch(
         // blocking journal commit is still running.
         let _permit = permit;
         match request.operation {
-            Operation::IdentityCheck => crate::operations::worker_run(
+            Operation::IdentityCheck
+            | Operation::AccountCreate
+            | Operation::AccountReset
+            | Operation::AccountDisable
+            | Operation::GroupAdd
+            | Operation::GroupRemove => crate::operations::worker_run(
                 &base,
                 request.actor_guid.as_deref().expect("validated actor"),
                 uid,
+                request
+                    .account
+                    .as_ref()
+                    .map(|account| (request.operation, account)),
             ),
             Operation::JobStatus => {
                 crate::operations::worker_read(&base, request.operation_id.as_deref())
@@ -130,7 +246,11 @@ async fn dispatch(
     })
     .await;
     match result {
-        Ok(Ok(data)) => response("ok", Some(data)),
+        Ok(Ok(data)) => {
+            let mut reply = response("ok", Some(data));
+            reply.mutations_enabled = directory_writes_enabled();
+            reply
+        }
         _ => response("unavailable", None),
     }
 }
@@ -159,7 +279,7 @@ async fn handle_with_journal(
         "unauthorized peer"
     );
     let mut reader = BufReader::new(stream);
-    let mut frame = Vec::new();
+    let mut frame = zeroize::Zeroizing::new(Vec::new());
     loop {
         let available = reader.fill_buf().await?;
         if available.is_empty() {
@@ -221,7 +341,7 @@ pub async fn serve_configured(
     let listener =
         UnixListener::bind(path).context("bind worker socket (refusing existing paths)")?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))?;
-    tracing::info!("administration worker ready; mutation operations disabled");
+    tracing::info!("administration worker ready");
     let permits = std::sync::Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let operation_slots = std::sync::Arc::new(Semaphore::new(1));
     loop {
@@ -235,7 +355,11 @@ pub async fn serve_configured(
             let _permit = permit;
             // Never log request bodies, credentials, or malformed input.
             match tokio::time::timeout(
-                REQUEST_TIMEOUT,
+                if directory_writes_enabled() {
+                    WRITE_TIMEOUT
+                } else {
+                    REQUEST_TIMEOUT
+                },
                 handle_with_journal(stream, allowed_uid, journal.as_deref(), operation_slots),
             )
             .await
@@ -252,19 +376,43 @@ pub(crate) async fn call(
     actor_guid: String,
     operation_id: Option<String>,
 ) -> anyhow::Result<serde_json::Value> {
+    send(operation, actor_guid, operation_id, None).await
+}
+
+pub(crate) async fn change_account(
+    operation: Operation,
+    account: AccountInput,
+    actor_guid: String,
+) -> anyhow::Result<serde_json::Value> {
+    send(operation, actor_guid, None, Some(account)).await
+}
+
+async fn send(
+    operation: Operation,
+    actor_guid: String,
+    operation_id: Option<String>,
+    account: Option<AccountInput>,
+) -> anyhow::Result<serde_json::Value> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     use tokio::io::AsyncReadExt;
     const SOCKET: &str = "/run/smolofis-admin/control.sock";
     const MAX_REPLY: usize = 2 * 1024 * 1024;
-    let frame = serde_json::to_vec(&Request {
+    let is_write = account.is_some();
+    let timeout = if is_write {
+        WRITE_TIMEOUT
+    } else {
+        REQUEST_TIMEOUT
+    };
+    let frame = zeroize::Zeroizing::new(serde_json::to_vec(&Request {
         version: 1,
         operation,
         actor_guid: Some(actor_guid),
         operation_id,
-    })?;
+        account,
+    })?);
     request(&frame).map_err(|_| anyhow::anyhow!("invalid worker request"))?;
     anyhow::ensure!(frame.len() < MAX_REQUEST_BYTES, "worker request too large");
-    tokio::time::timeout(REQUEST_TIMEOUT, async {
+    tokio::time::timeout(timeout, async {
         crate::enrollment::require_trusted_directory(Path::new("/run/smolofis-admin"))?;
         let metadata = std::fs::symlink_metadata(SOCKET)?;
         anyhow::ensure!(
@@ -293,7 +441,7 @@ pub(crate) async fn call(
         }
         let reply: WireReply = serde_json::from_slice(&bytes)?;
         anyhow::ensure!(
-            reply.version == 1 && reply.status == "ok" && !reply.mutations_enabled,
+            reply.version == 1 && reply.status == "ok" && (!is_write || reply.mutations_enabled),
             "worker unavailable"
         );
         Ok(reply.data)
@@ -305,6 +453,71 @@ pub(crate) async fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_creation_accepts_only_bounded_typed_input() {
+        let mut request_body = serde_json::json!({
+            "version": 1, "operation": "account_create", "actor_guid": "ab".repeat(16),
+            "account": { "username": "office-user", "password": "example-password" }
+        });
+        assert!(request(&serde_json::to_vec(&request_body).unwrap()).is_ok());
+        request_body["account"]["group"] = serde_json::json!("Admins");
+        assert!(request(&serde_json::to_vec(&request_body).unwrap()).is_err());
+        request_body["account"] =
+            serde_json::json!({"username":"office-user","password":"x".repeat(129)});
+        assert!(request(&serde_json::to_vec(&request_body).unwrap()).is_err());
+        request_body["account"]["password"] = serde_json::json!("password");
+        request_body["operation"] = serde_json::json!("identity_check");
+        assert!(request(&serde_json::to_vec(&request_body).unwrap()).is_err());
+    }
+
+    #[test]
+    fn password_reset_requires_a_distinct_target_guid() {
+        let mut body = serde_json::json!({
+            "version": 1, "operation": "account_reset", "actor_guid": "ab".repeat(16),
+            "account": { "username": "office-user", "password": "synthetic-password" }
+        });
+        assert!(request(&serde_json::to_vec(&body).unwrap()).is_err());
+        body["account"]["guid"] = serde_json::json!("AB".repeat(16));
+        assert!(request(&serde_json::to_vec(&body).unwrap()).is_err());
+        body["account"]["guid"] = serde_json::json!("cd".repeat(16));
+        assert!(request(&serde_json::to_vec(&body).unwrap()).is_ok());
+        body["operation"] = serde_json::json!("account_create");
+        assert!(request(&serde_json::to_vec(&body).unwrap()).is_err());
+    }
+
+    #[test]
+    fn account_disable_accepts_a_target_without_password() {
+        let mut body = serde_json::json!({
+            "version": 1, "operation": "account_disable", "actor_guid": "ab".repeat(16),
+            "account": { "username": "office-user", "guid": "cd".repeat(16) }
+        });
+        assert!(request(&serde_json::to_vec(&body).unwrap()).is_ok());
+        body["account"]["guid"] = serde_json::json!("AB".repeat(16));
+        assert!(request(&serde_json::to_vec(&body).unwrap()).is_err());
+        body["account"]["guid"] = serde_json::json!("cd".repeat(16));
+        body["account"]["password"] = serde_json::json!("unexpected");
+        assert!(request(&serde_json::to_vec(&body).unwrap()).is_err());
+    }
+
+    #[test]
+    fn group_changes_require_account_and_group_without_password() {
+        let mut body = serde_json::json!({
+            "version": 1, "operation": "group_add", "actor_guid": "ab".repeat(16),
+            "account": { "username": "office-user", "guid": "cd".repeat(16) }
+        });
+        assert!(request(&serde_json::to_vec(&body).unwrap()).is_err());
+        body["account"]["group"] =
+            serde_json::json!({"guid": "de".repeat(16), "name": "Office staff"});
+        assert!(request(&serde_json::to_vec(&body).unwrap()).is_ok());
+        body["operation"] = serde_json::json!("group_remove");
+        assert!(request(&serde_json::to_vec(&body).unwrap()).is_ok());
+        body["account"]["password"] = serde_json::json!("unexpected");
+        assert!(request(&serde_json::to_vec(&body).unwrap()).is_err());
+        body["account"].as_object_mut().unwrap().remove("password");
+        body["account"]["guid"] = serde_json::json!("AB".repeat(16));
+        assert!(request(&serde_json::to_vec(&body).unwrap()).is_err());
+    }
 
     #[test]
     fn protocol_only_allows_versioned_known_operations() {

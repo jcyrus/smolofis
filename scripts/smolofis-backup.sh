@@ -30,6 +30,11 @@ die() { printf '[smolofis-backup] ERROR: %s\n' "$*" >&2; exit 1; }
 
 [[ ${EUID} -eq 0 ]] || die "must run as root (use sudo)"
 
+lock_gitea() {
+    exec 9>>/run/smolofis-gitea-maintenance.lock
+    flock -n 9 || die "Gitea maintenance or another backup operation is active"
+}
+
 # Running containers deployed through Coolify, not its proxy or sentinel.
 app_containers() {
     local container project
@@ -85,6 +90,7 @@ restore_app_volumes() {
 }
 
 run_backup() {
+    lock_gitea
     local name partial
     name="$(date -u +%Y%m%dT%H%M%SZ)"
     partial="${BACKUP_ROOT}/.partial-${name}"
@@ -109,6 +115,7 @@ run_backup() {
 
     mv "${partial}" "${BACKUP_ROOT}/${name}"
     trap - EXIT
+    exec 9>&-
 
     # Names sort by time, so everything before the last KEEP is expired.
     find "${BACKUP_ROOT}" -mindepth 1 -maxdepth 1 -type d -name '20*' | sort | head -n "-${KEEP}" \
@@ -138,11 +145,48 @@ run_push() {
     log "copy complete"
 }
 
-run_restore() {
+run_restore() (
     local name="${1:-}" source
     source="${BACKUP_ROOT}/${name}"
     [[ -n "${name}" && -f "${source}/gitea.tar.gz" ]] || die "no such backup: ${name:-<none>}"
     [[ "${2:-}" == "--yes" ]] || die "this replaces current data; pass --yes to confirm"
+    lock_gitea
+
+    # Keep these in subshell scope so EXIT can use them after the function unwinds.
+    staging="$(mktemp -d "${STATE_ROOT}/.gitea-restore.XXXXXXXX")"
+    current_gitea="${STATE_ROOT}/gitea"
+    previous_gitea="${staging}/previous-gitea"
+    cleanup_restore() {
+        if [[ ! -e "${current_gitea}" && ! -L "${current_gitea}" \
+            && ( -e "${previous_gitea}" || -L "${previous_gitea}" ) ]]; then
+            mv -T -- "${previous_gitea}" "${current_gitea}" \
+                || die "Could not return the previous Gitea directory. It remains at ${previous_gitea}."
+        fi
+        rm -rf -- "${staging}"
+    }
+    trap cleanup_restore EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    mkdir "${staging}/data" "${staging}/etc"
+    log "staging the Gitea archive"
+    tar -xzf "${source}/gitea.tar.gz" -C "${staging}/data"
+    local staged_data="${staging}/data/gitea" staged_config="${staging}/etc/smolofis"
+
+    # Test the settings that firstboot and Compose will see after restoring the
+    # configuration, including env files and overrides at their original paths.
+    cp -a /etc/smolofis "${staging}/etc/"
+    tar -xzf "${source}/config.tar.gz" -C "${staging}"
+    [[ -d "${staged_config}" && ! -L "${staged_config}" ]] || die "invalid staged device configuration"
+    install -m 0644 /usr/share/smolofis/docker-compose.yml "${staged_config}/docker-compose.yml"
+    if ! unshare --mount --propagation private bash -ec '
+        mount --bind "$1" /etc/smolofis
+        cd /etc/smolofis
+        exec docker compose --project-name smolofis config --format json gitea
+    ' _ "${staged_config}" | /usr/bin/python3 -I /usr/local/lib/smolofis/gitea_browser.py "${staged_data}"; then
+        die "Gitea browser session cleanup failed before the restore changed the live stack."
+    fi
+    sync -f "${staging}"
 
     log "stopping the services being restored"
     docker stop smolofis-gitea-runner smolofis-gitea smolofis-coolify >/dev/null
@@ -151,8 +195,10 @@ run_restore() {
     tar -xzf "${source}/config.tar.gz" -C /
 
     log "restoring Gitea and Coolify files"
-    rm -rf "${STATE_ROOT}/gitea"
-    tar -xzf "${source}/gitea.tar.gz" -C "${STATE_ROOT}"
+    if [[ -e "${current_gitea}" || -L "${current_gitea}" ]]; then
+        mv -T -- "${current_gitea}" "${previous_gitea}"
+    fi
+    mv -T -- "${staged_data}" "${current_gitea}"
     tar -xzf "${source}/coolify-files.tar.gz" -C "${STATE_ROOT}"
 
     log "restoring the Coolify database"
@@ -167,9 +213,10 @@ run_restore() {
     restore_app_volumes "${source}/app-volumes.tar.gz"
 
     log "restarting the stack"
+    exec 9>&-
     systemctl restart smolofis-infrastructure.service
     log "restore complete: ${name}"
-}
+)
 
 case "${1:-}" in
     run) run_backup ;;

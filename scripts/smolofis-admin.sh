@@ -13,6 +13,7 @@
 #   systemd-ask-password 'Office admin password:' | sudo smolofis-admin console-enroll username
 #   sudo smolofis-admin console-status|console-lock
 #   sudo smolofis-admin console-audit-init|console-audit-archive
+#   sudo smolofis-admin directory-prepare|directory-status
 
 set -euo pipefail
 
@@ -158,6 +159,10 @@ select_local_audit() {
 }
 
 case "${1:-}" in
+    directory-prepare|directory-status)
+        [[ $# -eq 1 ]] || die "this command takes no additional arguments"
+        exec /usr/bin/python3 -I /usr/local/lib/smolofis/directory-bootstrap.py "${1#directory-}"
+        ;;
     console-setup-check)
         [[ $# -eq 1 ]] || die "this command takes no additional arguments"
         exec /usr/local/bin/smolofis-panel --console-setup-check
@@ -166,9 +171,26 @@ case "${1:-}" in
         [[ $# -eq 1 ]] || die "this command takes no additional arguments"
         exec /usr/local/bin/smolofis-panel "--operation-${1#console-job-}" /var/lib/smolofis/operations
         ;;
-    console-job-status)
-        [[ $# -eq 2 ]] || die "usage: smolofis-admin console-job-status operation-id"
-        exec /usr/local/bin/smolofis-panel --operation-status /var/lib/smolofis/operations "$2"
+    console-job-status|console-job-offboarding-plan|console-job-offboarding-status|console-job-offboarding-record)
+        [[ $# -eq 2 ]] || die "usage: smolofis-admin $1 operation-id"
+        exec /usr/local/bin/smolofis-panel "--operation-${1#console-job-}" /var/lib/smolofis/operations "$2"
+        ;;
+    console-job-offboarding-begin)
+        [[ $# -eq 3 || $# -eq 4 ]] || die "usage: smolofis-admin $1 operation-id service [retry-id]"
+        exec /usr/local/bin/smolofis-panel --operation-offboarding-begin /var/lib/smolofis/operations "${@:2}"
+        ;;
+    console-job-offboarding-run)
+        [[ $# -eq 3 || $# -eq 4 ]] || die "usage: smolofis-admin $1 operation-id service [retry-id]"
+        exec /usr/bin/python3 -I /usr/local/lib/smolofis/offboarding-runner.py dispatch "${@:2}"
+        ;;
+    console-job-offboarding-sign-out)
+        [[ $# -eq 3 || $# -eq 4 ]] && [[ "$3" == --confirm-office-sign-out ]] \
+            || die "Office-wide Gitea outage. Usage: smolofis-admin $1 operation-id --confirm-office-sign-out [retry-id]"
+        exec /usr/bin/python3 -I /usr/local/lib/smolofis/offboarding-runner.py browser-sign-out "${@:2}"
+        ;;
+    offboarding-member)
+        [[ $# -eq 1 ]] || die "this command takes no additional arguments"
+        exec /usr/bin/python3 -I /usr/local/lib/smolofis/offboarding-runner.py smb-member
         ;;
     console-audit-init|console-audit-archive)
         [[ $# -eq 1 ]] || die "this command takes no additional arguments"
@@ -235,7 +257,11 @@ case "${1:-}" in
         log "time zone is ${zone}; nightly backups now run around 03:00 local time"
         ;;
     *)
-        echo "usage: smolofis-admin provision|show|timezone <zone>|console-enroll <username>|console-status|console-lock|console-operation-status <operation-id>|console-operation-list|console-job-init|console-job-run|console-job-status <operation-id>|console-job-list|console-job-recover|console-access-check|console-setup-check|console-audit-init|console-audit-archive" >&2
+        echo "usage: smolofis-admin provision|show|timezone <zone>|directory-prepare|directory-status|console-enroll <username>|console-status|console-lock|console-operation-status <operation-id>|console-operation-list|console-job-init|console-job-run|console-job-status <operation-id>|console-job-list|console-job-recover|console-access-check|console-setup-check|console-audit-init|console-audit-archive" >&2
+        echo "       smolofis-admin console-job-offboarding-{plan,status,record} <operation-id>" >&2
+        echo "       smolofis-admin console-job-offboarding-begin <operation-id> <smb|gitea> [retry-id]" >&2
+        echo "       smolofis-admin console-job-offboarding-run <operation-id> <smb|gitea> [retry-id]" >&2
+        echo "       smolofis-admin console-job-offboarding-sign-out <operation-id> --confirm-office-sign-out [retry-id]" >&2
         exit 2
         ;;
 esac
