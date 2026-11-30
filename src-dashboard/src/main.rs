@@ -20,6 +20,7 @@ mod offboarding;
 mod offboarding_history;
 mod operations;
 mod setup;
+mod shares;
 mod system;
 mod transport;
 

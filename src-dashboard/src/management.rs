@@ -29,7 +29,41 @@ pub(crate) fn routes(directory_writes: bool) -> Router<Arc<AppState>> {
     } else {
         router
     };
-    router.layer(DefaultBodyLimit::max(1024))
+    let router = router.layer(DefaultBodyLimit::max(1024));
+    if crate::shares::enabled() {
+        router.merge(
+            Router::new()
+                .route("/api/operations/share-change", post(share_change))
+                .layer(DefaultBodyLimit::max(2048)),
+        )
+    } else {
+        router
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShareInput {
+    csrf: String,
+    change: crate::shares::Change,
+}
+
+async fn share_change(
+    Extension(auth): Extension<Arc<Auth>>,
+    Extension(admin): Extension<VerifiedAdmin>,
+    headers: HeaderMap,
+    Json(input): Json<ShareInput>,
+) -> Response {
+    if let Err(status) = auth.authorize_operation(&headers, &admin, &input.csrf) {
+        return status.into_response();
+    }
+    if !input.change.valid() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match admin_worker::change_share(input.change, admin.guid()).await {
+        Ok(operation) => (StatusCode::CREATED, Json(operation)).into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
 }
 
 async fn result(

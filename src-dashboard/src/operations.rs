@@ -32,6 +32,9 @@ enum Kind {
     DirectoryAccountDisable,
     DirectoryGroupAdd,
     DirectoryGroupRemove,
+    SharedFolderCreate,
+    SharedFolderAccess,
+    SharedFolderUnshare,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -48,6 +51,9 @@ enum Outcome {
     GroupMemberAdded,
     GroupMemberRemoved,
     AccountProtected,
+    ShareApplied,
+    ShareStale,
+    ShareRefused,
     Interrupted,
 }
 
@@ -133,6 +139,13 @@ impl Operation {
         anyhow::ensure!(
             match self.kind {
                 Kind::MachineIdentityCheck => self.target.is_none() && self.target_guid.is_none(),
+                Kind::SharedFolderCreate | Kind::SharedFolderAccess | Kind::SharedFolderUnshare =>
+                    self.actor_guid.is_some()
+                        && self.target_guid.is_none()
+                        && self
+                            .target
+                            .as_deref()
+                            .is_some_and(crate::shares::valid_share_name),
                 Kind::DirectoryAccountCreate
                 | Kind::DirectoryAccountReset
                 | Kind::DirectoryAccountDisable
@@ -212,6 +225,20 @@ impl Operation {
                         Kind::DirectoryGroupAdd | Kind::DirectoryGroupRemove,
                         Phase::Failed,
                         Some(Outcome::AccountProtected | Outcome::AccountRejected)
+                    )
+                    | (
+                        Kind::SharedFolderCreate
+                            | Kind::SharedFolderAccess
+                            | Kind::SharedFolderUnshare,
+                        Phase::Succeeded,
+                        Some(Outcome::ShareApplied)
+                    )
+                    | (
+                        Kind::SharedFolderCreate
+                            | Kind::SharedFolderAccess
+                            | Kind::SharedFolderUnshare,
+                        Phase::Failed,
+                        Some(Outcome::ShareStale | Outcome::ShareRefused)
                     )
                     | (_, Phase::Unknown, Some(Outcome::Interrupted))
             ),
@@ -654,6 +681,39 @@ fn change_directory_account(
         Ok(Some(4)) => Outcome::AccountRejected,
         _ => Outcome::Interrupted,
     }
+}
+
+pub(crate) fn worker_share(
+    base: &Path,
+    actor: &str,
+    uid: u32,
+    change: &crate::shares::Change,
+) -> Result<serde_json::Value> {
+    use crate::shares::{Action, Receipt};
+    crate::enrollment::require_root()?;
+    anyhow::ensure!(change.valid(), "invalid share change");
+    let mut store = Store::open(base)?;
+    let kind = match change.action {
+        Action::Create => Kind::SharedFolderCreate,
+        Action::SetAccess => Kind::SharedFolderAccess,
+        Action::Unshare => Kind::SharedFolderUnshare,
+    };
+    let id = store.enqueue_as(Some((actor, uid)), kind, Some(&change.name), None, None)?;
+    store.advance(&id, Phase::Running, None)?;
+    let (phase, outcome) = match crate::shares::worker_change(change) {
+        Ok(Receipt::Applied) => (Phase::Succeeded, Outcome::ShareApplied),
+        Ok(Receipt::Stale) => (Phase::Failed, Outcome::ShareStale),
+        Ok(Receipt::Refused) => (Phase::Failed, Outcome::ShareRefused),
+        Err(_) => (Phase::Unknown, Outcome::Interrupted),
+    };
+    store.advance(&id, phase, Some(outcome))?;
+    Ok(serde_json::to_value(
+        store
+            .journal
+            .operations
+            .last()
+            .context("operation missing")?,
+    )?)
 }
 
 pub(crate) fn worker_ready(base: &Path) -> Result<()> {

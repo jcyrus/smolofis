@@ -159,6 +159,10 @@ select_local_audit() {
 }
 
 case "${1:-}" in
+    shared-folders-member)
+        shift
+        exec /usr/bin/python3 -I /usr/local/lib/smolofis/shared-folders-member.py "$@"
+        ;;
     directory-prepare|directory-status)
         [[ $# -eq 1 ]] || die "this command takes no additional arguments"
         exec /usr/bin/python3 -I /usr/local/lib/smolofis/directory-bootstrap.py "${1#directory-}"
@@ -262,6 +266,7 @@ case "${1:-}" in
         echo "       smolofis-admin console-job-offboarding-begin <operation-id> <smb|gitea> [retry-id]" >&2
         echo "       smolofis-admin console-job-offboarding-run <operation-id> <smb|gitea> [retry-id]" >&2
         echo "       smolofis-admin console-job-offboarding-sign-out <operation-id> --confirm-office-sign-out [retry-id]" >&2
+        echo "       smolofis-admin shared-folders-member {inventory|create|set-access|unshare}" >&2
         exit 2
         ;;
 esac

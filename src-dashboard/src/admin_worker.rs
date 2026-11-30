@@ -11,9 +11,10 @@ use tokio::{
     sync::Semaphore,
 };
 
-const MAX_REQUEST_BYTES: usize = 1024;
+const MAX_REQUEST_BYTES: usize = 2048;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+const SHARE_TIMEOUT: Duration = Duration::from_secs(40);
 const MAX_CONNECTIONS: usize = 16;
 
 #[derive(Deserialize, Serialize)]
@@ -27,6 +28,8 @@ struct Request {
     operation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     account: Option<AccountInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    share: Option<crate::shares::Change>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -79,6 +82,8 @@ pub(crate) enum Operation {
     GroupRemove,
     JobStatus,
     JobList,
+    ShareInventory,
+    ShareChange,
 }
 
 impl Operation {
@@ -132,6 +137,8 @@ fn request(frame: &[u8]) -> Result<Request, &'static str> {
         Operation::ProtocolStatus => request.actor_guid.is_none() && request.operation_id.is_none(),
         Operation::IdentityCheck
         | Operation::JobList
+        | Operation::ShareInventory
+        | Operation::ShareChange
         | Operation::AccountCreate
         | Operation::AccountReset
         | Operation::AccountDisable
@@ -156,6 +163,14 @@ fn request(frame: &[u8]) -> Result<Request, &'static str> {
                     .valid_account(account, request.actor_guid.as_deref().unwrap_or_default())
             }),
             _ => request.account.is_none(),
+        };
+    let valid = valid
+        && match request.operation {
+            Operation::ShareChange => request
+                .share
+                .as_ref()
+                .is_some_and(crate::shares::Change::valid),
+            _ => request.share.is_none(),
         };
     if !valid {
         return Err("invalid_request");
@@ -213,6 +228,13 @@ async fn dispatch(
     {
         return response("operations_disabled", None);
     }
+    if matches!(
+        request.operation,
+        Operation::ShareInventory | Operation::ShareChange
+    ) && !crate::shares::enabled()
+    {
+        return response("operations_disabled", None);
+    }
     let permit = match slots.try_acquire_owned() {
         Ok(permit) => permit,
         Err(_) => return response("unavailable", None),
@@ -241,6 +263,13 @@ async fn dispatch(
                 crate::operations::worker_read(&base, request.operation_id.as_deref())
             }
             Operation::JobList => crate::operations::worker_read(&base, None),
+            Operation::ShareInventory => crate::shares::worker_inventory(),
+            Operation::ShareChange => crate::operations::worker_share(
+                &base,
+                request.actor_guid.as_deref().expect("validated actor"),
+                uid,
+                request.share.as_ref().expect("validated share change"),
+            ),
             Operation::ProtocolStatus => unreachable!(),
         }
     })
@@ -280,23 +309,27 @@ async fn handle_with_journal(
     );
     let mut reader = BufReader::new(stream);
     let mut frame = zeroize::Zeroizing::new(Vec::new());
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            bail!("incomplete request");
+    tokio::time::timeout(REQUEST_TIMEOUT, async {
+        loop {
+            let available = reader.fill_buf().await?;
+            if available.is_empty() {
+                bail!("incomplete request");
+            }
+            let end = available.iter().position(|&byte| byte == b'\n');
+            let consumed = end.map_or(available.len(), |offset| offset + 1);
+            anyhow::ensure!(
+                frame.len() + consumed <= MAX_REQUEST_BYTES,
+                "request too large"
+            );
+            frame.extend_from_slice(&available[..consumed]);
+            reader.consume(consumed);
+            if end.is_some() {
+                return Ok(());
+            }
         }
-        let end = available.iter().position(|&byte| byte == b'\n');
-        let consumed = end.map_or(available.len(), |offset| offset + 1);
-        anyhow::ensure!(
-            frame.len() + consumed <= MAX_REQUEST_BYTES,
-            "request too large"
-        );
-        frame.extend_from_slice(&available[..consumed]);
-        reader.consume(consumed);
-        if end.is_some() {
-            break;
-        }
-    }
+    })
+    .await
+    .context("worker request frame timed out")??;
     let mut response = serde_json::to_vec(&dispatch(&frame, base, allowed_uid, slots).await)?;
     response.push(b'\n');
     reader.get_mut().write_all(&response).await?;
@@ -355,7 +388,9 @@ pub async fn serve_configured(
             let _permit = permit;
             // Never log request bodies, credentials, or malformed input.
             match tokio::time::timeout(
-                if directory_writes_enabled() {
+                if crate::shares::enabled() {
+                    SHARE_TIMEOUT
+                } else if directory_writes_enabled() {
                     WRITE_TIMEOUT
                 } else {
                     REQUEST_TIMEOUT
@@ -376,7 +411,7 @@ pub(crate) async fn call(
     actor_guid: String,
     operation_id: Option<String>,
 ) -> anyhow::Result<serde_json::Value> {
-    send(operation, actor_guid, operation_id, None).await
+    send(operation, actor_guid, operation_id, None, None).await
 }
 
 pub(crate) async fn change_account(
@@ -384,7 +419,14 @@ pub(crate) async fn change_account(
     account: AccountInput,
     actor_guid: String,
 ) -> anyhow::Result<serde_json::Value> {
-    send(operation, actor_guid, None, Some(account)).await
+    send(operation, actor_guid, None, Some(account), None).await
+}
+
+pub(crate) async fn change_share(
+    change: crate::shares::Change,
+    actor_guid: String,
+) -> anyhow::Result<serde_json::Value> {
+    send(Operation::ShareChange, actor_guid, None, None, Some(change)).await
 }
 
 async fn send(
@@ -392,13 +434,19 @@ async fn send(
     actor_guid: String,
     operation_id: Option<String>,
     account: Option<AccountInput>,
+    share: Option<crate::shares::Change>,
 ) -> anyhow::Result<serde_json::Value> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     use tokio::io::AsyncReadExt;
     const SOCKET: &str = "/run/smolofis-admin/control.sock";
     const MAX_REPLY: usize = 2 * 1024 * 1024;
     let is_write = account.is_some();
-    let timeout = if is_write {
+    let timeout = if matches!(
+        operation,
+        Operation::ShareChange | Operation::ShareInventory
+    ) {
+        SHARE_TIMEOUT
+    } else if is_write {
         WRITE_TIMEOUT
     } else {
         REQUEST_TIMEOUT
@@ -409,6 +457,7 @@ async fn send(
         actor_guid: Some(actor_guid),
         operation_id,
         account,
+        share,
     })?);
     request(&frame).map_err(|_| anyhow::anyhow!("invalid worker request"))?;
     anyhow::ensure!(frame.len() < MAX_REQUEST_BYTES, "worker request too large");
@@ -520,6 +569,32 @@ mod tests {
     }
 
     #[test]
+    fn share_changes_require_a_typed_body_with_one_access_level_per_sid() {
+        let sid = "S-1-5-21-1-2-3-1000";
+        let mut body = serde_json::json!({
+            "version": 1, "operation": "share_change", "actor_guid": "ab".repeat(16),
+            "share": { "action": "set-access", "name": "reports", "revision": "ab".repeat(32),
+                       "read": [sid], "write": [] }
+        });
+        let valid = |body: &serde_json::Value| request(&serde_json::to_vec(body).unwrap()).is_ok();
+        assert!(valid(&body));
+        body["share"]["write"] = serde_json::json!([sid]);
+        assert!(!valid(&body));
+        body["share"]["write"] = serde_json::json!([]);
+        body["share"]["action"] = serde_json::json!("unshare");
+        assert!(!valid(&body));
+        body["share"]["read"] = serde_json::json!([]);
+        assert!(valid(&body));
+        body["share"]["revision"] = serde_json::json!("bad-revision");
+        assert!(!valid(&body));
+        body["share"]["revision"] = serde_json::json!("ab".repeat(32));
+        body["operation"] = serde_json::json!("share_inventory");
+        assert!(!valid(&body));
+        body.as_object_mut().unwrap().remove("share");
+        assert!(valid(&body));
+    }
+
+    #[test]
     fn protocol_only_allows_versioned_known_operations() {
         assert_eq!(
             reply(br#"{"version":1,"operation":"protocol_status"}"#).status,
@@ -618,9 +693,13 @@ mod tests {
         let (mut client, server) = UnixStream::pair().unwrap();
         let uid = server.peer_cred().unwrap().uid();
         client.write_all(b"{\"version\":1").await.unwrap();
-        assert!(tokio::time::timeout(REQUEST_TIMEOUT, handle(server, uid))
+        let result = tokio::time::timeout(REQUEST_TIMEOUT * 2, handle(server, uid))
             .await
-            .is_err());
+            .unwrap();
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "worker request frame timed out"
+        );
     }
 
     #[tokio::test]
