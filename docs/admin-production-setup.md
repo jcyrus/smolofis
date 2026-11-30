@@ -1,6 +1,6 @@
 # Production console setup prerequisites
 
-Production `192.168.1.17` runs dev.88 with administration disabled. It has no
+Production `192.168.1.17` runs dev.101 with administration disabled. It has no
 production office directory, console directory configuration or enrollment yet.
 The existing Linux operator and Gitea/Coolify application administrators do not
 automatically become office directory accounts or console administrators.
@@ -63,19 +63,129 @@ loopback backend before starting the private HTTPS listener.
 
 ## Remaining provisioning work
 
-1. Deliver native Samba AD and its persistent state/configuration through the
-   appliance image and validate DNS, address stability, LDAPS trust and renewal.
-2. Create the directory reader and dedicated console administrator group; enroll
-   an actual office administrator using a protected password prompt.
-3. Provision protected audit/journal paths and the reviewed backend, worker and
-   HTTPS units with this appliance's actual panel UID.
-4. Validate backup/restore, reboot, signed upgrade/fallback, local lockdown and
-   connected production DNS before enabling console access.
+The installed dev.101 preflight on 2026-11-28 passed 3 of 14 checks. It verified
+the installed appliance, saved machine identity, and dedicated panel account.
+The 11 pending checks translate into the following work.
+
+| Order | Work | Pending checks |
+|---|---|---|
+| 1 | Rehearse native Samba AD provisioning and recovery using the planned private namespace. Verify DNS, address stability, LDAPS trust and certificate renewal. | Directory service, panel directory configuration, directory CA and reader secret |
+| 2 | Verify the dedicated directory reader and administrator group, then enroll an administrator through the protected prompt. | LDAPS reader and administrator group, device enrollment |
+| 3 | Provision the protected audit logs and operation journal. Install the reviewed backend, worker and HTTPS units using the appliance's panel UID. | Local audit, panel audit, operation journal, service files |
+| 4 | Connect the production node to the owner's tailnet, verify connected DNS and HTTPS, and configure the canonical MagicDNS origin. | Private HTTPS origin, private transport |
+
+Use the disposable VM for provisioning and recovery rehearsal. Production work
+requires an approved maintenance window and owner participation for tailnet
+connection and enrollment. Before enabling the console, verify backup and
+restore, reboot, signed upgrade and fallback, local lockdown, and connected DNS.
 
 Native client access, identity lifecycle and private HTTPS have lab acceptance
 recorded elsewhere. Those checks do not imply that production provisioning is
 already installed or enabled. Never point production at the disposable lab
 realm or reuse its users, certificate authority or test passwords.
+
+## Gitea directory login and migration review
+
+An isolated dev.101 appliance passed Gitea 28.2.0 sign-in with verified LDAPS
+and an explicit app access group. An ordinary directory user gained no
+administrator privileges or access to the legacy user's private repository.
+The fixture refused a directory login with the same email as an existing local
+account. An explicit change of authentication source preserved the account ID
+and username, repository ID and owner, commit history, issue attribution, SSH
+access, and personal API token. The former local password was rejected.
+
+Before changing a real account, review its immutable directory GUID, directory
+login, existing Gitea account ID and username, and the intended LDAP source ID.
+Keep repository permissions in Gitea and record the pre-change repository IDs
+and owners. Agree on a recovery window and verify a pre-migration backup. The
+Gitea 28.2.0 edit API treats `source_id: 0` as no source change, so that edit
+cannot return a migrated account to local authentication.
+
+## Managed shared folders preview
+
+Use a disposable Samba domain member. Create a dedicated local system account
+named `smolofis-share-data` with a non-login shell, and a root-owned mode
+`0755` backing directory at `/srv/smolofis-shares`. Install the candidate
+admin wrapper at `/usr/local/bin/smolofis-admin` and the Python helper at
+`/usr/local/lib/smolofis/shared-folders-member.py`.
+Add `include = /etc/samba/smolofis-shares.conf` to the member's `[global]`
+section as its sole include. The first managed change creates the include.
+
+Set `/etc/smolofis/shared-folders-member.json` to root ownership and mode
+`0600`. Its fields are `version` (`1`), `server` (the file server name or
+IPv4 address reachable from client computers), `domain` (the Samba workgroup),
+and `group_sids` (the approved directory group SIDs). The member checks those
+SIDs with Winbind and uses the SIDs themselves in Samba access lists. Samba
+handles authenticated SMB group authorization. The dedicated local account
+owns and accesses the files under each private directory.
+
+```sh
+sudo smolofis-admin shared-folders-member create reports --read <reader-sid> --write <writer-sid>
+sudo smolofis-admin shared-folders-member set-access reports --read <reader-sid>
+sudo smolofis-admin shared-folders-member inventory
+sudo smolofis-admin shared-folders-member unshare reports
+```
+
+`set-access` replaces the complete group list. Omitting all grants leaves the
+folder private. Changing access or unsharing asks Samba to close connections to
+that share. Unsharing leaves the files in the backing directory, where the
+same share name can reuse them. The command validates the candidate with
+`testparm` and restores the previous configuration if Samba rejects a control
+command. Recheck access before telling users to reconnect after such a failure.
+
+To publish an inventory, save the member's `inventory` JSON and transfer it to
+the panel through a trusted administrative channel. Install it atomically at
+`/etc/smolofis/shared-folders.json` with root ownership and mode `0644`.
+Signed-in administrators see the publication age, configured group access, and
+Windows and macOS addresses in Shared Folders. Publish a fresh inventory after
+changes.
+
+### Live inventory and browser changes in the lab
+
+Prepare the authenticated management console and worker journal first. On the
+member, create a dedicated system SSH account named `smolofis-shares` with
+a locked password and a shell that can run the forced command. Configure sshd
+to accept public-key authentication only for this account, disable forwarding
+and TTY allocation, and read the account's authorized keys from a root-owned
+path. Add the controller's dedicated public key to that file using this format.
+
+```text
+restrict,command="sudo -n /usr/local/bin/smolofis-admin shared-folders-member remote" ssh-ed25519 <controller-public-key>
+```
+
+Give the SSH account only this sudo grant in a root-owned mode `0440` sudoers
+file. Validate the sshd and sudoers configuration before enabling the account.
+
+```sudoers
+smolofis-shares ALL=(root) NOPASSWD: /usr/local/bin/smolofis-admin shared-folders-member remote
+```
+
+On the panel, install these files under `/etc/smolofis` with root ownership
+and mode `0600`.
+
+| File | Contents |
+| --- | --- |
+| `shared-folders-ssh.json` | `{"version":1,"address":"10.83.0.20"}` with the site's private member IPv4 address |
+| `shared-folders-ssh-key` | The dedicated private key used by the worker |
+| `shared-folders-known-hosts` | The member's verified SSH host public key, indexed by the same IP address |
+
+Install the two optional `share-writes.conf` files from `config/systemd`
+under the corresponding worker and console service drop-in directories. Add a
+site worker drop-in with `IPAddressAllow=<member-ip>/32` in its `[Service]`
+section. The worker drop-in denies other IP traffic. Reload systemd and restart
+the opt-in preview units. On an ISO-installed preview, re-stage the manually
+installed unit files and drop-ins after each boot. Enrollment, SSH configuration
+and the journal use the appliance’s persistent directories. Keep the SSH host
+key pinned when rotating credentials.
+
+The Shared Folders page reads the member each time it loads. Use **Refresh
+folders** after a change to see the current settings. Browser operations are
+recorded in the worker journal and appear under **Service health → Recent
+operations**. A revision conflict means the member declined the edit before
+writing anything. An unconfirmed result requires checking the current folder
+state and journal before trying again. Disable both share drop-ins to return
+to the manually published inventory. Older panel builds do not recognize
+these operation kinds and will stop reading a journal that contains them.
 
 ## Offboarding mapping review
 
@@ -164,12 +274,18 @@ For SMB, set `version` (value `1`) and the approved member IP `address` in
 `/etc/smolofis/offboarding-known-hosts`. On the member, restrict that key for
 the `smolofis-offboarding` account to the single forced command
 `sudo -n /usr/local/bin/smolofis-admin offboarding-member`, with forwarding
-and PTY disabled. The member needs the admin wrapper and the two offboarding
-Python files from the candidate. Grant sudo access only to that forced
+and PTY disabled. Install the admin wrapper plus `offboarding-runner.py`,
+`offboarding.py`, and `gitea_browser.py` from the candidate. Grant sudo access only to that forced
 command. Authorize the directory short `domain` and `accounts` object mapping
 usernames to approved SIDs in the member's
 `/etc/smolofis/offboarding-member.json` with `version` set to `1`. Use root
 ownership and mode `0600` for these configuration and credential files.
+
+The isolated transport rehearsal on 2026-11-30 passed using the pinned SSH
+command and two live SMB clients. An incorrect host key and a SID outside the
+member allowlist left both clients connected. With the valid key and approved
+SID, targeted offboarding disconnected the intended client after account
+disable or group removal. The unrelated reader stayed connected in both cases.
 
 ### Office-wide Gitea browser sign-out
 

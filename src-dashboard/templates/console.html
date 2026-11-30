@@ -8,7 +8,8 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%2334664b'/%3E%3Cpath d='M5 7h14M5 12h10M5 17h6' stroke='white' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/assets/console.css">
   <script src="/assets/console.js" defer></script>
-  {% if !operation_csrf.is_empty() %}<script src="/assets/operations.js" defer></script>{% endif %}
+  {% if page == "services" && !operation_csrf.is_empty() %}<script src="/assets/operations.js" defer></script>{% endif %}
+  {% if share_writes %}<script src="/assets/shares.js" defer></script>{% endif %}
 </head>
 <body data-page="{{ page }}" data-phase="{{ phase }}">
 {% include "console-icons.html" %}
@@ -28,7 +29,7 @@
   </div>
 </aside>
 <main id="main" tabindex="-1">
-  <div class="utility-bar"><span class="preview-label"><svg class="icon" aria-hidden="true"><use href="#icon-lock"/></svg>{% if account_writes %}Administration preview{% else if operation_csrf.is_empty() %}Read-only preview{% else %}Diagnostics preview{% endif %}</span><div class="utility-links">{% if signed_in %}<a class="classic-link" href="/auth/account">Account & sign out</a>{% endif %}<a class="classic-link" href="/">Classic panel<svg class="icon" aria-hidden="true"><use href="#icon-external"/></svg></a></div></div>
+  <div class="utility-bar"><span class="preview-label"><svg class="icon" aria-hidden="true"><use href="#icon-lock"/></svg>{% if account_writes || share_writes %}Administration preview{% else if operation_csrf.is_empty() %}Read-only preview{% else %}Diagnostics preview{% endif %}</span><div class="utility-links">{% if signed_in %}<a class="classic-link" href="/auth/account">Account & sign out</a>{% endif %}<a class="classic-link" href="/">Classic panel<svg class="icon" aria-hidden="true"><use href="#icon-external"/></svg></a></div></div>
   <header class="page-header"><div><h1>{{ title }}</h1><p>{{ description }}</p></div>{% if page == "services" %}<button class="button secondary" type="button" disabled data-refresh><svg class="icon" aria-hidden="true"><use href="#icon-refresh"/></svg><span>Check again</span></button>{% endif %}</header>
   <div id="connection-error" class="connection-error" role="status" hidden><svg class="icon" aria-hidden="true"><use href="#icon-info"/></svg><div><strong>Connection lost</strong><p>Showing the last successful check. Reconnect to the server or try again.</p></div><button class="button secondary" type="button" disabled data-refresh>Try again</button></div>
   <noscript><p class="plain-notice">Live updates, copy buttons, and appearance controls need JavaScript. Reload this page to get a fresh reading.</p></noscript>
@@ -40,7 +41,7 @@
   </section>
   <section class="section" aria-labelledby="office-tools"><div class="section-heading"><h2 id="office-tools">Manage your office</h2></div>
     <div class="task-grid">
-      <a class="task" href="/console/shares"><span class="task-icon folder"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg></span><h3>Shared folders</h3><p>Team files and who can use them.</p><span class="task-state">Not connected</span><svg class="icon task-arrow" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
+      <a class="task" href="/console/shares"><span class="task-icon folder"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg></span><h3>Shared folders</h3><p>Team files and who can use them.</p><span class="task-state">{% if share_controls %}Manage folders{% else %}{% match shares %}{% when crate::shares::Inventory::Ready with (_) %}Inventory available{% when crate::shares::Inventory::Unavailable %}Inventory unavailable{% when crate::shares::Inventory::Disconnected %}Not connected{% endmatch %}{% endif %}</span><svg class="icon task-arrow" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
       <a class="task" href="/console/people"><span class="task-icon people"><svg class="icon" aria-hidden="true"><use href="#icon-people"/></svg></span><h3>People & access</h3><p>Office accounts and groups.</p><span class="task-state">{% if account_writes %}Account tools{% else if directory_enabled %}Read only{% else %}Not connected{% endif %}</span><svg class="icon task-arrow" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
       <a class="task" href="/console/services"><span class="task-icon health"><svg class="icon" aria-hidden="true"><use href="#icon-health"/></svg></span><h3>Service health</h3><p>Spot a problem and understand its impact.</p><span class="task-state"><span data-online>{{ online }}</span> of <span data-total>{{ total }}</span> online</span><svg class="icon task-arrow" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
       <a class="task" href="/console/settings"><span class="task-icon settings"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg></span><h3>Settings</h3><p>Appliance details and a few personal touches.</p><span class="task-state">Preferences</span><svg class="icon task-arrow" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
@@ -79,8 +80,98 @@
   <p class="support-note"><svg class="icon" aria-hidden="true"><use href="#icon-info"/></svg>Service restart controls are not available in this preview.</p>
 
   {% else if page == "shares" %}
-  <section class="setup-state" aria-labelledby="share-setup"><span class="task-icon folder"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg></span><span class="connection-label">Not connected</span><h2 id="share-setup">A place for your team's files</h2><p>Shared-folder management is not connected to this panel yet. Once connected, you can create folders and choose which groups can read or change their files.</p><a class="button primary" href="/console/settings#connections">See connection status<svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a></section>
-  <section class="section setup-guide" aria-labelledby="sharing-guide"><h2 id="sharing-guide">Sharing, without the guesswork</h2><ol><li><strong>Create a shared folder</strong><p>Give a team or project a space of its own.</p></li><li><strong>Choose the right access</strong><p>Grant groups read-only or read/write access. Keep access private by default.</p></li><li><strong>Connect from your computer</strong><p>Use the folder from Windows or macOS with an office account.</p></li></ol></section>
+  {% match shares %}
+  {% when crate::shares::Inventory::Ready with (snapshot) %}
+  <section class="section share-inventory" aria-labelledby="managed-folders"{% if share_writes %} data-share-panel data-csrf="{{ operation_csrf }}" data-revision="{{ snapshot.revision.as_deref().unwrap_or_default() }}"{% endif %}>
+    <div class="share-inventory-heading">
+      <div><h2 id="managed-folders">Managed folders</h2><p>{{ snapshot.updated() }}</p></div>
+      {% if share_writes %}<a class="button secondary" href="/console/shares" data-share-refresh><svg class="icon" aria-hidden="true"><use href="#icon-refresh"/></svg>Refresh folders</a>{% endif %}
+    </div>
+    {% if share_writes %}
+    <p class="share-notice" data-share-notice role="status" tabindex="-1"></p>
+    <details class="share-create">
+      <summary>Create shared folder</summary>
+      <form class="share-form" data-share-change="create" aria-label="Create shared folder">
+        <label class="auth-field"><span>Folder name</span><input name="name" required maxlength="32" pattern="[a-z0-9][a-z0-9_\-]*" autocomplete="off" spellcheck="false" aria-describedby="share-name-help"></label>
+        <p id="share-name-help">Start with a lowercase letter or number. Use lowercase letters, numbers, hyphens, or underscores.</p>
+        <fieldset class="share-grants">
+          <legend>Group access</legend>
+          {% if snapshot.approved_groups.is_empty() %}<p>No groups are approved on the file server. The folder will start private.</p>{% endif %}
+          {% for group in snapshot.approved_groups %}
+          <label class="auth-field"><span>{{ group.name }}</span><select data-share-group="{{ group.sid }}"><option value="">No access</option><option value="read">Read only</option><option value="write">Read and write</option></select></label>
+          {% endfor %}
+        </fieldset>
+        <button class="button primary" type="submit" disabled>Create folder</button>
+      </form>
+    </details>
+    {% endif %}
+    {% if snapshot.shares.is_empty() %}
+    <p class="share-empty">{% if share_writes %}There are no managed folders on the file server yet.{% else %}There are no published folders. Create one on the Samba file server and publish its inventory.{% endif %}</p>
+    {% else %}
+    <div class="share-list">
+      {% for share in snapshot.shares %}
+      <details class="share-entry">
+        <summary>
+          <svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg>
+          <strong>{{ share.name }}</strong>
+          <span>{% if share.groups.is_empty() %}No group access{% else %}{{ share.groups.len() }} {% if share.groups.len() == 1 %}group{% else %}groups{% endif %}{% endif %}</span>
+          <svg class="icon share-chevron" aria-hidden="true"><use href="#icon-chevron"/></svg>
+        </summary>
+        <div class="share-entry-detail">
+          <div>
+            <h3>Group access</h3>
+            {% if share.groups.is_empty() %}<p>This folder is unavailable over SMB.</p>
+            {% else %}
+            <ul class="share-groups">
+              {% for group in share.groups %}
+              <li><span>{{ group.name }}</span><span>{{ group.access.label() }}</span></li>
+              {% endfor %}
+            </ul>
+            {% endif %}
+          </div>
+          {% if !share.groups.is_empty() %}
+          <div>
+            <h3>Connect with your office account</h3>
+            <dl class="share-addresses">
+              <dt>Windows · File Explorer address bar</dt><dd><code>{{ snapshot.windows_address(share.name.as_str()) }}</code></dd>
+              <dt>macOS · Finder → Go → Connect to Server</dt><dd><code>{{ snapshot.mac_address(share.name.as_str()) }}</code></dd>
+            </dl>
+          </div>
+          {% endif %}
+        </div>
+        {% if share_writes %}
+        <div class="share-edit">
+          <form class="share-form" data-share-change="set-access" aria-label="Edit access to {{ share.name }}">
+            <input type="hidden" name="name" value="{{ share.name }}">
+            <fieldset class="share-grants">
+              <legend>Edit group access</legend>
+              <p>Saving access disconnects open SMB connections to this folder.</p>
+              {% for group in snapshot.approved_groups %}
+              {% let access = share.access_for(group.sid.as_str()) %}
+              <label class="auth-field"><span>{{ group.name }}</span><select data-share-group="{{ group.sid }}"><option value="" {% if access.is_empty() %}selected{% endif %}>No access</option><option value="read" {% if access == "read" %}selected{% endif %}>Read only</option><option value="write" {% if access == "write" %}selected{% endif %}>Read and write</option></select></label>
+              {% endfor %}
+            </fieldset>
+            <button class="button secondary" type="submit" {% if snapshot.approved_groups.is_empty() %}hidden{% endif %} disabled>Save access</button>
+          </form>
+          <form class="share-form share-unshare" data-share-change="unshare" aria-label="Unshare {{ share.name }}">
+            <input type="hidden" name="name" value="{{ share.name }}">
+            <h3>Stop sharing</h3>
+            <p>SMB connections close and the files stay on the file server.</p>
+            <label><input type="checkbox" required> Confirm unsharing {{ share.name }}</label>
+            <button class="button secondary" type="submit" disabled>Unshare folder</button>
+          </form>
+        </div>
+        {% endif %}
+      </details>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </section>
+  {% when crate::shares::Inventory::Unavailable %}
+  <section class="setup-state" aria-labelledby="share-setup"><h2 id="share-setup">Folder inventory unavailable</h2>{% if share_writes %}<p>Check that the file server and management connection are available.</p><a class="button secondary" href="/console/shares">Refresh folders</a>{% else %}<p>Publish a fresh inventory from the Samba file server.</p>{% endif %}</section>
+  {% when crate::shares::Inventory::Disconnected %}
+  <section class="setup-state" aria-labelledby="share-setup"><h2 id="share-setup">Shared folders aren’t connected</h2><p>Publish an inventory from the Samba file server to see folders, group access, and connection addresses here.</p><a class="button secondary" href="/console/settings#connections">See connection status</a></section>
+  {% endmatch %}
 
   {% else if page == "people" %}
   {% match inventory %}
@@ -188,7 +279,7 @@
 
   {% else if page == "settings" %}
   <section class="settings-section" aria-labelledby="appliance-heading"><div class="settings-heading"><h2 id="appliance-heading">Your appliance</h2><p>Details from the server you're connected to.</p></div><dl class="settings-list"><div><dt>Hostname</dt><dd data-hostname>{{ hostname }}</dd></div><div><dt>System version</dt><dd data-image-version>{{ image_version }}</dd></div><div><dt>Boot mode</dt><dd data-boot-mode>{{ boot_mode }}</dd></div><div><dt>Uptime</dt><dd data-uptime>{{ uptime }}</dd></div><div><dt>Tailscale address</dt><dd data-tailscale-ip>{{ tailscale_ip }}</dd></div></dl></section>
-  <section class="settings-section" id="connections" aria-labelledby="connections-heading"><div class="settings-heading"><h2 id="connections-heading">Connections</h2><p>What this console can manage.</p></div><div class="settings-list"><div><span>Office directory</span>{% if directory_enabled %}<a class="text-link" href="/console/people">View accounts and groups</a>{% else %}<span class="connection-label">Not connected</span>{% endif %}</div><div><span>Shared-folder management</span><span class="connection-label">Not connected</span></div><p class="settings-explanation">{% if account_writes %}The People page supports account creation, password reset, and account disablement. Shared-folder setup is pending.{% else %}The service health page shows the existing core service checks.{% endif %}</p><a class="text-link" href="/console/services">View service health<svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a></div></section>
+  <section class="settings-section" id="connections" aria-labelledby="connections-heading"><div class="settings-heading"><h2 id="connections-heading">Connections</h2><p>What this console can manage.</p></div><div class="settings-list"><div><span>Office directory</span>{% if directory_enabled %}<a class="text-link" href="/console/people">View accounts and groups</a>{% else %}<span class="connection-label">Not connected</span>{% endif %}</div><div><span>Shared folders</span>{% if share_controls %}<a class="text-link" href="/console/shares">Manage folders</a>{% else %}{% match shares %}{% when crate::shares::Inventory::Ready with (_) %}<a class="text-link" href="/console/shares">View published folders</a>{% when crate::shares::Inventory::Unavailable %}<a class="text-link" href="/console/shares">Inventory unavailable</a>{% when crate::shares::Inventory::Disconnected %}<span class="connection-label">Not connected</span>{% endmatch %}{% endif %}</div><p class="settings-explanation">{% if account_writes %}The People page supports account creation, password reset, and account disablement.{% else %}The service health page shows the existing core service checks.{% endif %}</p><a class="text-link" href="/console/services">View service health<svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a></div></section>
   <section class="settings-section" aria-labelledby="appearance-heading"><div class="settings-heading"><h2 id="appearance-heading">Appearance</h2><p>Make yourself comfortable. Applies to this browser.</p></div><fieldset class="theme-options" disabled><legend class="sr-only">Color appearance</legend><label><input type="radio" name="theme" value="system" checked><svg class="icon" aria-hidden="true"><use href="#icon-monitor"/></svg>System</label><label><input type="radio" name="theme" value="light"><svg class="icon" aria-hidden="true"><use href="#icon-sun"/></svg>Light</label><label><input type="radio" name="theme" value="dark"><svg class="icon" aria-hidden="true"><use href="#icon-moon"/></svg>Dark</label></fieldset></section>
   {% endif %}
   <footer class="page-footer"><span><span class="status-dot" aria-hidden="true"></span><span data-hostname>{{ hostname }}</span></span><span data-last-check>Checking for updates…</span></footer>

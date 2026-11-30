@@ -338,6 +338,8 @@ install -o root -g root -m 0755 "${SCRIPT_DIR}/smolofis-identity.sh" "${ROOTFS}/
 install -d -o root -g root -m 0755 "${ROOTFS}/usr/local/lib/smolofis"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/directory/bootstrap.py" \
     "${ROOTFS}/usr/local/lib/smolofis/directory-bootstrap.py"
+install -o root -g root -m 0644 "${SCRIPT_DIR}/shares/member.py" \
+    "${ROOTFS}/usr/local/lib/smolofis/shared-folders-member.py"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/directory/offboarding.py" \
     "${SCRIPT_DIR}/directory/offboarding-runner.py" "${SCRIPT_DIR}/directory/gitea_browser.py" \
     "${ROOTFS}/usr/local/lib/smolofis/"

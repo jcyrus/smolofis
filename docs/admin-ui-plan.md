@@ -5,8 +5,8 @@ Rust/Axum/Askama panel. Primary tasks: people and groups, shared folders, and
 service diagnosis. Central identities apply to hosted services; employee
 computer sign-in is deferred.
 
-Current production status (2026-11-11): `192.168.1.17` runs dev.88 on active
-system-b. Administration remains disabled; system-a/dev.82 is retained.
+Current production status (2026-11-28) is dev.101 on active `system-a` at
+`192.168.1.17`. Administration is disabled and `system-b` retains dev.88.
 
 Update this file with evidence as work completes. A checked milestone means
 its acceptance criteria have passed, not merely that code exists.
@@ -39,6 +39,13 @@ identity administration or replace M0/M1/M6 acceptance.
 - [x] Main [CI run 42592333876](https://github.com/jcyrus/smolofis/actions/runs/42592333876) passed compilation, ISO assembly, smoke, BIOS/UEFI installation/update/rollback, and release publication.
 - [x] Published nightly `0.1.0-dev.78`; downloaded manifest signature verifies against `config/release/allowed_signers`. Signed ISO SHA256 `2a91dfa81d4683123c3487194a6a323294b3449df6ef27214b3a674449555313` matches GitHub asset metadata. Full ISO download/checksum verification remains part of server staging.
 - [x] Upgrade `192.168.1.17` to dev.78 through its signed updater with pinned manifest/ISO SHA256 and fresh backup `20261109T094858Z`. Backup tar archives and database dump parsed successfully. Reboot verified dev.78 on promoted system-a, boot ID `917cebe9-f650-4e12-b742-eddd54f4a511`, phase ready, no failed units, healthy core containers, Gitea 28.2.0, persisted Coolify user, working operator session and public dashboard. Durable machine ID initialized and matches runtime; system-b/dev.73 retained. Console/login/assets return 404, candidate admin units remain absent and no admin flags are configured (2026-11-09).
+
+## R2 — Deliver the People and offboarding groundwork with administration disabled
+
+- [x] Merge [PR #29](https://github.com/jcyrus/smolofis/pull/29). PR checks passed smoke, BIOS installation, UEFI upgrade and rollback, and Gitea browser restore. A disposable UEFI guest also upgraded from verified dev.88 to the PR candidate through the signed updater.
+- [x] Publish signed nightly `0.1.0-dev.101` from `ba6366ec8cca718be0425aecda109f14040c16ba`. [Main CI](https://github.com/jcyrus/smolofis/actions/runs/46125155749) passed all jobs. The signed manifest and full ISO verified against SHA256 `1d40a9b613241cff496916b755eae30d04eb451bc51ae10fa51e13a2b565e318`.
+- [x] Upgrade `192.168.1.17` on 2026-11-28. Backup `20261128T091910Z` passed archive and database-dump checks. The updater promoted `system-a`, and the dev.88 rollback files on `system-b` matched their pre-update hashes. The LAN dashboard reported ready, core containers recovered, and the machine identity, Gitea repository inventory, and Coolify user count matched their baselines. The directory service stayed disabled and the console routes returned 404. Evidence is in `/var/lib/smolofis/dev101-stage.5caql4/`.
+- [x] Run the read-only console preflight on installed dev.101. Three checks passed and eleven require provisioning. The [production setup checklist](admin-production-setup.md#remaining-provisioning-work) maps the results to the rehearsal and rollout steps.
 
 ## M0 — Identity feasibility gate (acceptance tasks)
 
@@ -130,19 +137,25 @@ See [prototype protocol](identity-prototype.md).
 - [x] Verify the people and group workflows on an installed appliance, including signed update and fallback in the complete local BIOS and UEFI suites (2026-11-26).
 - [ ] Immutable directory IDs and explicit service mappings.
 - [ ] Separate application access from administrator privileges.
-- [ ] Gitea directory login; repository authorization remains in Gitea.
-- [ ] Reviewed migration of existing Gitea accounts preserving ownership/history.
+- [x] Verify Gitea directory login on an isolated installed dev.101 appliance (2026-11-30). Verified LDAPS and the app access group gated sign-in. An admitted user gained neither administrator privileges nor access to the fixture's private repository.
+- [x] Rehearse explicit linking of a synthetic existing Gitea account. The installed appliance preserved the account ID and username, repository ID and owner, commits, issue attribution, SSH access, and API token. The old local password and a separate directory login with the same email were refused.
+- [ ] Review the real Gitea account mappings and agree on a recovery plan before production migration.
 - [x] Revoke panel sessions by directory GUID after a confirmed account disable or an authoritative directory denial.
 - [x] Integrate targeted SMB session revocation and Gitea token/SSH key revocation through a root-only command tied to the completed offboarding operation. Verify the service execution in isolated labs and the packaged directory guard on BIOS and UEFI.
 - [x] Integrate office-wide Gitea browser sign-out with version/schema checks, an explicit downtime confirmation, and separate cleanup, restart and health results.
 
 ## M4 — Shared folders
 
-- [ ] Managed persistent share root and validated names/path containment.
-- [ ] Group-based no-access/read-only/read-write permissions and effective access display.
-- [ ] Atomic validated configuration changes with rollback on failure.
-- [ ] Windows/macOS connection instructions using reachable addresses.
-- [ ] Remove share definitions while retaining files; no permanent file deletion.
+- [x] Add a fixed member-side backing directory, validated share names and path containment, and root-only create, access, inventory, and unshare commands. The commands are part of the opt-in lab preview.
+- [x] Render a root-published folder inventory in the authenticated console. Show group grants, publication age, and Windows and macOS paths. Chrome verified signed-in access and keyboard disclosure at 320, 390, and 1440 pixels.
+- [x] Lab-check Samba SID-based read/write, read-only and denied access, rollback after an injected runtime failure, and retained data after unsharing.
+- [x] Connect browser create, group-access edits, unshare, and live inventory refresh to the fixed Samba member command over pinned SSH. Lab validation covered real LDAPS administrator enrollment, session and CSRF enforcement, SMB group access, and durable applied, stale, and unknown results. Chrome verified the controls at 320, 390, and 1440 pixels (2026-11-30).
+- [x] Install and BIOS-boot the local amd64 `0.1.0-shares-lab` ISO. The opt-in worker reached the approved Samba member and could not reach a second SSH listener that was reachable outside its systemd cgroup. Verified the ISO SHA-256 `99163a6ec3393952a7761f412121f76f093861e71b1906154aeeb97cfd4b0648` and matched the packaged panel, wrapper, and member helper to the build inputs (2026-11-30).
+- [x] Test active-session revocation in the managed-folder lab. A native macOS reader could no longer read a file created after its grant was removed, and Samba denied its reconnect. The writer retained access (2026-11-30).
+- [ ] Verify effective access against deployed group memberships.
+- [x] Run the installed appliance against a separate Samba lab member. A kernel reboot preserved the share, stored files, enrollment, pinned SSH configuration, and journal. After re-staging the opt-in units, SMB read access still worked. An injected Samba failure restored the previous include and inventory revision, then a live access edit and unshare succeeded while retaining the file (2026-11-30).
+- [x] Mount the displayed managed-folder address with the native macOS SMB client. The writer read and wrote files, the reader could only read, and Samba recorded an explicit share denial for the outsider. macOS surfaced the denial as “No such file or directory” (2026-11-30).
+- [x] Map the displayed managed-folder UNC address from native Windows using a temporary, client-restricted alternate-port SMB relay. The writer read, wrote and removed the test file. Samba recorded signed writer and reader connections, a denied reader file create, and a denied outsider share connection after successful authentication (2026-11-30).
 
 ## M5 — Service recovery
 
@@ -441,6 +454,7 @@ failures and never log credentials.
 - [x] Validate lab enrollment against the new directory using the [CI-built panel](https://github.com/jcyrus/smolofis/actions/runs/44485058138). A dedicated reader and administrator group passed preflight. An office member was denied enrollment and sign-in. The owner signed in through certificate-verified loopback HTTPS and received a secure session. Lockdown revoked it, and re-enrollment preserved the device ID without reviving the old session. Real tailnet transport was outside this run.
 - [x] Validate the new office directory over real private HTTPS using the [BIOS/UEFI-validated panel](https://github.com/jcyrus/smolofis/actions/runs/44498601393). The owner’s Mac resolved MagicDNS, verified the public TLS certificate, and signed in. An ordinary directory user was denied and local lockdown revoked the live owner session. Foreground Serve stopped with empty configuration, the lab node logged out, and the disposable VM shut down. The lab resolver file hash stayed unchanged.
 - [x] Reproduce the ISO startup failure on a VM without `/run/samba`. Samba's internal `nmbd` failed before LDAPS opened. The SmolOfis service now creates the runtime directory and passed start, DNS/LDAPS readiness, and stop in the same VM.
+- [x] Rehearse directory provisioning and cold restore on an isolated installed dev.101 BIOS appliance (2026-11-30). The packaged commands passed DNS, verified LDAPS, local administrator enrollment, and manual certificate rotation. Same-appliance archive restore preserved domain and account IDs, group membership, native SYSVOL ACLs, and the enrolled administrator's directory access. See [installed-image recovery evidence](directory-bootstrap.md#installed-image-recovery-rehearsal--2026-11-30).
 - [ ] Establish production DNS and certificate renewal, provision the production reader and administrator group, and complete backup and restore. Enable the production console only after the full v1 acceptance gates pass.
 
 ### Read-only directory inventory
@@ -471,6 +485,7 @@ failures and never log credentials.
   - End-to-end lab SSH acceptance passed with separate appliance and Samba member containers. The root dispatcher checked the synthetic disabled GUID and SID over trusted LDAPS. A wrong host key left the attempt unknown, the member refused a request outside its SID allowlist, and retrying with the pinned key reached the forced command and recorded the verified disconnect. The unrelated reader stayed connected.
   - Locally built and verified candidate `0.1.0-off.20261127`. The ISO checksum passed, the boot catalog has BIOS and UEFI entries, and the panel binary and offboarding files matched the build inputs. Both focused VM installs passed. Each exercised the packaged guard against an enabled and a disabled managed account, verified the SID returned from Samba, and confirmed the image ships without site-specific offboarding policy.
 - [ ] Review the real service mappings and provision the restricted member transport before production offboarding acceptance.
+  - Reverified the restricted SSH transport in the isolated lab on 2026-11-30. The pinned command rejected the wrong host key and a SID outside the member allowlist without affecting either live client. It then revoked only the mapped account after disablement and after group removal. The unrelated reader stayed connected.
 - [x] Add the root-only Gitea browser sign-out command after verified targeted credential revocation. The command checks the pinned memory-session SQLite configuration and holds the Gitea maintenance lock shared with backup, restore and Compose start/stop. It records whether cleanup completed and whether Gitea came back healthy.
   - The isolated Gitea lab rejected old ordinary and remembered cookies after re-enabling the target and preserved an unrelated API token. A separate live Docker fixture verified stop, cleanup and healthy restart. An injected cleanup failure left the cleanup step unknown and still restored Gitea to healthy.
 - [x] Verify browser sign-out and the maintenance lock on a fresh BIOS install of local amd64 candidate `0.1.0-sign.20261127` (2026-11-27).

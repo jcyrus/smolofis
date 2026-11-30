@@ -114,11 +114,34 @@ service does not change the host resolver. For trial clients, direct queries for
 the office zone to the DC and trust the CA separately. To stop the directory,
 run `sudo systemctl stop smolofis-directory.service`.
 
-For a trial renewal, stage the replacement files with the same ownership and
-modes, stop the service, replace the three files together, and start the service
-again. Retain the previous still-valid set until the restart passes. Automated
-renewal, reader and administrator accounts, backup/restore, local recovery, and
-production console enablement remain separate acceptance work.
+For a trial renewal, stage the replacement set in a private sibling directory
+on the `/etc/smolofis` mount with the same ownership and modes. Stop the
+service, swap the complete certificate directory, and start the service again.
+Retain the previous still-valid set until the restart passes. A rename from
+`/var/lib/smolofis` to `/etc/smolofis` crosses a mount boundary on the appliance.
+
+## Installed-image recovery rehearsal — 2026-11-30
+
+An isolated BIOS VM installed signed dev.101 and provisioned the intended
+`office.smolofis.internal` namespace using a synthetic private address. The
+packaged service refused startup without the assigned address and with a leaf
+certificate for the wrong DNS name. It verified the planned address and LDAP
+SRV record over UDP and TCP, and the console preflight verified the LDAPS
+reader and administrator group. Local enrollment refused the reader and
+accepted the synthetic administrator. A manually issued replacement leaf under
+the same CA preserved LDAPS and DNS readiness.
+
+With the directory stopped, the rehearsal archived the directory tree, plan,
+and TLS files with numeric ownership, ACLs, and extended attributes. It moved
+the original trees aside and extracted the archive to the original paths on
+the same VM. The restored directory recovered the domain and account GUIDs and
+SIDs, group membership, replacement certificate, and native SYSVOL ACLs.
+The retained console enrollment still verified against the restored directory.
+The fixture preserved the guest resolver, hosts file, and global Samba
+configuration and stopped the directory at the end.
+
+Automatic certificate renewal, production access, and integration with the
+appliance backup command remain pending.
 
 ## Acceptance — 2026-11-12
 

@@ -387,3 +387,39 @@ main.auth-main { margin: 0; padding: 0; width: 100%; max-width: 400px; }
   .operation-panel .section-heading .button { width: 100%; }
   .operation-row summary { align-items: flex-start; gap: 12px; }
 }
+
+.share-inventory-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px 20px; flex-wrap: wrap; margin-bottom: 12px; }
+.share-inventory-heading p, .share-empty, .share-entry-detail p, .share-addresses dt { color: var(--muted); }
+.share-list, .share-empty { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.share-empty { padding: 20px; }
+.share-entry + .share-entry { border-top: 1px solid var(--line); }
+.share-entry > summary { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 10px; padding: 14px 18px; min-height: 48px; cursor: pointer; overflow-wrap: anywhere; }
+.share-entry > summary > .icon { color: var(--green); }
+.share-entry > summary > span { color: var(--muted); font-size: 13px; }
+.share-entry[open] > summary { background: var(--surface-soft); }
+.share-entry:first-child[open] > summary { border-radius: var(--radius) var(--radius) 0 0; }
+.share-entry .share-chevron { width: 16px; height: 16px; }
+.share-entry[open] .share-chevron { transform: rotate(90deg); }
+.share-entry-detail { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 18px 32px; padding: 16px 18px 20px; overflow-wrap: anywhere; }
+.share-entry-detail h3 { margin: 0 0 8px; font-size: 15px; }
+.share-groups, .share-addresses { padding: 0; margin: 0; }
+.share-groups { list-style: none; }
+.share-groups li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 5px 0; }
+.share-groups li + li { border-top: 1px solid var(--line); }
+.share-addresses dt { font-size: 13px; }
+.share-addresses dd { margin: 0 0 8px; }
+.share-addresses code { user-select: all; }
+.share-inventory-heading p { margin: 4px 0 0; }
+.share-notice { overflow-wrap: anywhere; }
+.share-notice:empty { margin: 0; }
+.share-create { margin-bottom: 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.share-create > summary { padding: 14px 18px; cursor: pointer; font-weight: 650; }
+.share-create > .share-form, .share-edit { padding: 16px 18px 20px; border-top: 1px solid var(--line); }
+.share-edit { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 22px 32px; }
+.share-form, .share-grants { display: grid; gap: 10px; justify-items: start; min-width: 0; }
+.share-form p, .share-form h3 { margin: 0; }
+.share-form p { color: var(--muted); }
+.share-form .auth-field { width: min(100%, 320px); }
+.share-grants { border: 0; margin: 0; padding: 0; }
+.share-grants legend { padding: 0; margin-bottom: 8px; font-weight: 650; }
+.share-unshare { align-content: start; }

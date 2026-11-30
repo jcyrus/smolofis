@@ -20,6 +20,9 @@
     identity_verified: "The server matches its saved identity.",
     identity_unavailable: "The saved or current identity could not be read. Ask your server administrator to inspect it.",
     identity_mismatch: "The server identity differs from its saved identity. Ask your server administrator to investigate.",
+    share_applied: "The file server applied the folder change.",
+    share_stale: "The folder settings changed before this request. Refresh the inventory.",
+    share_refused: "The file server refused the folder change.",
     interrupted: "The result is unknown. Inspect the affected service before submitting the operation again.",
   };
   let savedOperations = [];
@@ -38,18 +41,21 @@
     if (className) node.className = className;
     return node;
   }
-  const directoryLabels = {
+  const operationLabels = {
     directory_account_create: "Create account",
     directory_account_reset: "Reset password",
     directory_account_disable: "Disable account",
     directory_group_add: "Add group member",
     directory_group_remove: "Remove group member",
+    shared_folder_create: "Create shared folder",
+    shared_folder_access: "Change folder access",
+    shared_folder_unshare: "Unshare folder",
   };
   const groupKinds = ["directory_group_add", "directory_group_remove"];
 
   function valid(operation) {
     return operation && /^[a-f0-9]{64}$/i.test(operation.id)
-      && (operation.kind === "machine_identity_check" || (Object.hasOwn(directoryLabels, operation.kind) && /^[A-Za-z0-9_.-]{1,64}$/.test(operation.target)))
+      && (operation.kind === "machine_identity_check" || (Object.hasOwn(operationLabels, operation.kind) && /^[A-Za-z0-9_.-]{1,64}$/.test(operation.target)))
       && (!groupKinds.includes(operation.kind) || (typeof operation.group?.name === "string" && /^[a-f0-9]{32}$/.test(operation.group.guid)))
       && Array.isArray(operation.transitions)
       && operation.transitions.length > 0 && operation.transitions.every(t => Object.hasOwn(phases, t.phase)
@@ -65,7 +71,7 @@
       row.dataset.phase = last.phase;
       const summary = element("summary");
       const heading = element("span", undefined, "operation-summary");
-      const label = directoryLabels[operation.kind];
+      const label = operationLabels[operation.kind];
       heading.append(element("strong", label ? `${label} · ${operation.target}` : "Machine identity check"));
       const time = element("time", new Date(last.timestamp_ms).toLocaleString());
       time.dateTime = new Date(last.timestamp_ms).toISOString();

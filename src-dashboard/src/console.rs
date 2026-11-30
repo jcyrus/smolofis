@@ -16,6 +16,7 @@ use crate::system::{AppState, BootPhase, ServiceHealth};
 
 const CSS: &[u8] = include_bytes!("../assets/console.css");
 const JS: &[u8] = include_bytes!("../assets/console.js");
+const SHARES_JS: &[u8] = include_bytes!("../assets/shares.js");
 const OPERATIONS_JS: &[u8] = include_bytes!("../assets/operations.js");
 const PAGES: &[&str] = &[
     "/console",
@@ -41,6 +42,9 @@ pub fn routes(enabled: bool, management_enabled: bool) -> Router<Arc<AppState>> 
     }
     if enabled && management_enabled {
         router = router.route("/assets/operations.js", get(operations_js));
+        if crate::shares::enabled() {
+            router = router.route("/assets/shares.js", get(shares_js));
+        }
     }
     router.layer(axum::Extension(ManagementUi(management_enabled)))
 }
@@ -63,7 +67,10 @@ struct ConsoleTemplate {
     signed_in: bool,
     directory_enabled: bool,
     account_writes: bool,
+    share_writes: bool,
+    share_controls: bool,
     inventory: Option<crate::directory::Inventory>,
+    shares: crate::shares::Inventory,
     operation_csrf: String,
     page: &'static str,
     title: &'static str,
@@ -182,14 +189,28 @@ async fn page(
         _ => None,
     };
     let directory_unavailable = page == "people" && directory_enabled && inventory.is_none();
+    let share_controls = directory_enabled && crate::shares::enabled();
+    let share_writes = page == "shares" && share_controls;
+    let shares = if share_writes {
+        crate::shares::live_inventory(admin.as_deref().expect("verified administrator").guid())
+            .await
+    } else if directory_enabled && matches!(page, "home" | "shares" | "settings") {
+        crate::shares::inventory()
+    } else {
+        crate::shares::Inventory::Disconnected
+    };
     let template = ConsoleTemplate {
         signed_in: auth.is_some(),
         directory_enabled,
         account_writes,
+        share_writes,
+        share_controls,
         inventory,
+        shares,
         operation_csrf: admin
             .filter(|_| {
-                management.0 && (page == "services" || (page == "people" && account_writes))
+                management.0
+                    && (page == "services" || (page == "people" && account_writes) || share_writes)
             })
             .map(|admin| admin.csrf().to_owned())
             .unwrap_or_default(),
@@ -313,6 +334,17 @@ async fn operations_js() -> impl IntoResponse {
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
         OPERATIONS_JS,
+    )
+}
+
+async fn shares_js() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        SHARES_JS,
     )
 }
 
