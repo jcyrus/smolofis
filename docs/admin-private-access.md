@@ -6,7 +6,6 @@ on 2026-11-09 (details below). Image construction does not install or enable
 the candidate units. Office network-policy isolation, production integration,
 and complete actor-attributed operation auditing remain release gates.
 
-
 ## Transport layout
 
 ```text
@@ -239,10 +238,7 @@ Serve lifecycle. Distinct employee network-policy denial remains open.
 
 ## Real personal-tailnet acceptance — 2026-11-09
 
-The owner approved only `smolofis-m0-private` in their existing personal tailnet,
-confirmed that only their devices use it, and enabled HTTPS certificates after
-being informed about certificate-transparency publication. Production was not
-joined or enrolled. Tailscale 1.104.5 ran in the restored full-kernel Debian VM
+The test used an isolated VM and a test tailnet node. Tailscale 1.104.5 ran in the restored full-kernel Debian VM
 with DNS acceptance, route acceptance and Tailscale SSH disabled, and netfilter
 mode off to preserve the existing AD DNS and lab firewall.
 
@@ -288,13 +284,7 @@ certificate-transparency history.
 Remaining gates: demonstrate allowed administrator and denied employee network
 access using distinct tailnet identities; finish production service/deployment
 integration and renewal monitoring. Directory non-administrator login denial
-passed but does not prove network-policy isolation. Production Tailscale was
-previously `NeedsLogin`, with a missing `org.freedesktop.resolve1` DNS integration
-warning; DNS handling needs an explicit production decision before joining.
-Production was rechecked read-only on 2026-11-10: SSH reachable, dev.78,
-`/console` returned 404, no backend listener on 8091, no failed systemd units,
-Tailscale `NeedsLogin` and Serve configuration empty. The DNS integration warning
-remains. This trial made no production configuration changes.
+passed but does not prove network-policy isolation.
 
 ### Reactivated access-policy trial — 2026-11-10
 
@@ -310,26 +300,12 @@ of a directory non-administrator at sign-in is already verified separately.
 
 ### Owner-only v1 scope and cleanup — 2026-11-10
 
-The user elected to use only their own account/devices for v1 and defer the
-separate employee tailnet-policy test. The second Mac was connected to a
-different tailnet; its DNS failure does not prove same-tailnet employee denial.
-Revisit policy isolation before adding users or sharing the administration node.
+Test network policy with different identities on the same tailnet before
+sharing the administration node.
 The `135d5487` trial is now cleaned up: temporary accounts/runtime units removed,
 foreground Serve empty, node logged out and lab tailscaled stopped/disabled.
 
-Production NetworkManager owns `/etc/resolv.conf`; systemd-resolved is inactive.
-Applied `tailscale set --accept-dns=false` without joining a tailnet. Resolver
-SHA256 remained unchanged and `getent ahostsv4 github.com` succeeded. Console
-remains 404 and Tailscale remains `NeedsLogin`. The stopped-node status still
-contains the earlier resolve1 warning; connected DNS-health acceptance remains
-pending. Source connection/autoconnect defaults now preserve local DNS as well.
-This disables automatic tailnet DNS consumption on the server; client devices
-may continue using MagicDNS. Roll back the preference with
-`sudo tailscale set --accept-dns=true` only after selecting a working resolver
-integration. See [Tailscale DNS configuration](https://tailscale.com/docs/reference/faq/dns-resolv-conf).
-
-Production dev.80 reboot follow-up: the unjoined node reset its live DNS
-preference despite a persistent Tailscale state directory. Reapplied
-`accept-dns=false`; dev.80's installed connection/autoconnect helper explicitly
-supplies it. Connected DNS behavior and persistence still require enrollment
-acceptance. This does not block the administration-disabled dev.80 rollout.
+On appliances that manage DNS through NetworkManager, the connection helper
+sets `--accept-dns=false` to preserve the local resolver. Other tailnet devices
+can still use MagicDNS. Verify connected DNS and reboot persistence in the
+target environment. [Tailscale DNS configuration](https://tailscale.com/docs/reference/faq/dns-resolv-conf)

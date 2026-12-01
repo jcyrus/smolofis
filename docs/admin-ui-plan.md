@@ -5,30 +5,14 @@ Rust/Axum/Askama panel. Primary tasks: people and groups, shared folders, and
 service diagnosis. Central identities apply to hosted services; employee
 computer sign-in is deferred.
 
-Current production status (2026-12-01) is dev.103 on active `system-b` at
-`192.168.1.17`. Administration is disabled and `system-a` retains dev.101.
-
-Update this file with evidence as work completes. A checked milestone means
-its acceptance criteria have passed, not merely that code exists.
+Record feature and lab acceptance here. Keep deployment records, device identifiers,
+and site configuration outside the public repository.
 
 ## R0 — Nightly rollout with administration disabled
 
 - [x] Review and commit the implementation on current main, preserving disabled console/authentication defaults and excluding candidate service units from image installation. PR #21 merged as 27198a6.
 - [x] Pass CI lint/advisory/unit tests, ISO boot/install checks, and upgrade from the previous published nightly. Candidate run 42165212246 and main publication run 42167447823 passed.
 - [x] Publish signed nightly 0.1.0-dev.73 from commit 27198a61bebc31f12190207b20f5edeedea5db8e; ISO SHA256 d62362bcb949aeb6028c28bf73440da0b30e6c6a186d5ff5e85eb3d5779c377b.
-- [x] Inspect 192.168.1.17: 0.1.0-dev.68, system-a active, release signers present, recent backups, ample free space, healthy core containers; administration flags absent.
-- [x] Resolve pre-existing user@1000.service failure: libpam-systemd is installed after upgrade; the user manager is active with XDG_RUNTIME_DIR=/run/user/1000. CI and server checks passed.
-- [x] Stage signed dev.73 through the existing updater with fresh backup 20261107T081623Z, reboot, and verify version, active slot, services, and administration still disabled. Server 192.168.1.17 now boots and is active on system-b; system-a is retained.
-
-Rollout completed 2026-11-07. Main run 42167447823 published the signed image.
-The server verified the manifest signature and ISO checksum before staging.
-The update verifier exited successfully and promoted system-b after phase ready.
-Docker, Gitea, Coolify, database/Redis, proxy, and runner recovered; Coolify's
-persisted users table is accessible. No failed systemd units remain. Console,
-login, and console asset routes return 404; candidate worker/private-console
-units report not-found; no administration flags are configured. The fresh
-backup and previous system-a image remain available. This verifies the disabled
-feature rollout, not identity/share management acceptance or a backup restore.
 
 R0 permits code delivery with features disabled; it does not authorize enabling
 identity administration or replace M0/M1/M6 acceptance.
@@ -38,31 +22,15 @@ identity administration or replace M0/M1/M6 acceptance.
 - [x] PR #22 merged as `1e38c1033676eac4482d098c8179450c4bdc4a9e` on 2026-11-09.
 - [x] Main [CI run 42592333876](https://github.com/jcyrus/smolofis/actions/runs/42592333876) passed compilation, ISO assembly, smoke, BIOS/UEFI installation/update/rollback, and release publication.
 - [x] Published nightly `0.1.0-dev.78`; downloaded manifest signature verifies against `config/release/allowed_signers`. Signed ISO SHA256 `2a91dfa81d4683123c3487194a6a323294b3449df6ef27214b3a674449555313` matches GitHub asset metadata. Full ISO download/checksum verification remains part of server staging.
-- [x] Upgrade `192.168.1.17` to dev.78 through its signed updater with pinned manifest/ISO SHA256 and fresh backup `20261109T094858Z`. Backup tar archives and database dump parsed successfully. Reboot verified dev.78 on promoted system-a, boot ID `917cebe9-f650-4e12-b742-eddd54f4a511`, phase ready, no failed units, healthy core containers, Gitea 28.2.0, persisted Coolify user, working operator session and public dashboard. Durable machine ID initialized and matches runtime; system-b/dev.73 retained. Console/login/assets return 404, candidate admin units remain absent and no admin flags are configured (2026-11-09).
 
 ## R2 — Deliver the People and offboarding groundwork with administration disabled
 
 - [x] Merge [PR #29](https://github.com/jcyrus/smolofis/pull/29). PR checks passed smoke, BIOS installation, UEFI upgrade and rollback, and Gitea browser restore. A disposable UEFI guest also upgraded from verified dev.88 to the PR candidate through the signed updater.
 - [x] Publish signed nightly `0.1.0-dev.101` from `ba6366ec8cca718be0425aecda109f14040c16ba`. [Main CI](https://github.com/jcyrus/smolofis/actions/runs/46125155749) passed all jobs. The signed manifest and full ISO verified against SHA256 `1d40a9b613241cff496916b755eae30d04eb451bc51ae10fa51e13a2b565e318`.
-- [x] Upgrade `192.168.1.17` on 2026-11-28. Backup `20261128T091910Z` passed archive and database-dump checks. The updater promoted `system-a`, and the dev.88 rollback files on `system-b` matched their pre-update hashes. The LAN dashboard reported ready, core containers recovered, and the machine identity, Gitea repository inventory, and Coolify user count matched their baselines. The directory service stayed disabled and the console routes returned 404. Evidence is in `/var/lib/smolofis/dev101-stage.5caql4/`.
-- [x] Run the read-only console preflight on installed dev.101. Three checks passed and eleven require provisioning. The [production setup checklist](admin-production-setup.md#remaining-provisioning-work) maps the results to the rehearsal and rollout steps.
 
 ## R3 — Deliver Shared Folders with administration disabled
 
 - [x] Merge [PR #30](https://github.com/jcyrus/smolofis/pull/30) and publish signed nightly `0.1.0-dev.103` from `209c1b8f39085d706b65301e6b202a82816915d8`. [Main CI](https://github.com/jcyrus/smolofis/actions/runs/46401379447) passed QEMU smoke, BIOS install and reboot, and UEFI upgrade and rollback. Verified the release signature, build provenance, and full ISO SHA-256 `9997d69e751cad2b36f3083bfb0e5751a55ce79e6b07929d9fb2df8abcc0b544`.
-- [x] Upgrade `192.168.1.17` (2026-12-01). Backup `20261201T033522Z` passed archive and database-dump checks. The updater promoted `system-b` and the retained dev.101 slot hashes matched. Boot ID `cdf24bee-de3d-4697-95e0-31332aa52b9c`. The LAN dashboard through Traefik reported ready and the admin routes returned 404. Core services recovered, the machine ID and Gitea and Coolify data baselines matched, and administration remained disabled. Evidence is in `/var/lib/smolofis/dev103-stage.k7rhjI/`.
-
-## Immediate priority — production SMB on dev.103
-
-- [x] Confirm one private read/write account for `Office` and passwordless read-only `Public` for `192.168.1.0/24` and `192.168.2.0/24`. Only the Office account can publish to Public.
-- [x] Start the standalone Samba container on `192.168.1.17:445` with persistent configuration, credentials and files. Require SMB3 encryption for Office and restrict it to the owner account. The Office address allowlist includes the test PC address and the source address Samba observed for that PC. Public uses the two approved LAN subnets and a guest account with read-only access.
-- [x] Start the authenticated `Office` share on `192.168.1.17:445` in the standalone Samba container. The first account has read/write access. The Windows test PC and loopback are the initial allowed client addresses. A native SMB test confirmed file write/read after a Samba restart. A sample restored byte-for-byte from `/var/lib/smolofis/standalone-smb/backups/20261201T043905Z.tar.gz` (2026-12-01).
-- [x] Verify Public read access from a native macOS LAN client, denial of guest writes and guest access to Office, and authenticated publication to Public. Verified both subnet rules and denial outside those networks. Both shares restarted with Docker restart policy `unless-stopped` and have a checked local backup at `/var/lib/smolofis/standalone-smb/backups/20261201T045526Z.tar.gz`.
-- [x] Confirm Office access from the owner’s Windows PC using the `SMOLOFIS\office` account and a temporary password (2026-12-01).
-- [x] Replace the temporary Office password with a permanent passphrase at the owner’s request and verify fresh LAN authentication and file read/write (2026-12-01).
-- [x] Prepare the nightly SMB archive change in the working tree. The isolated check restored share files, configuration and credential state into a scratch directory and verified restart and partial backup cleanup after an archive failure.
-- [ ] Deploy the SMB archive change and confirm the off-device destination. Initial local backups and sample restores passed. Google Drive with local encryption is an option pending owner approval.
-- [ ] Keep directory enrollment, private HTTPS, and browser administration on the later rollout. Plan a separate SMB endpoint or a cutover for port 445 when introducing the domain controller and managed file member.
 
 ## M0 — Identity feasibility gate (acceptance tasks)
 
@@ -111,7 +79,7 @@ See [prototype protocol](identity-prototype.md).
 - [x] Preview device-specific first-admin enrollment through local console/SSH, verifying an existing directory administrator and binding its GUID/configuration to the appliance machine ID.
 - [x] Preview directory-independent local status/lock controls and verified re-enrollment after connectivity returns. Directory repair and full restore acceptance remain M0/M6 gates.
 - [x] Add an opt-in private HTTPS transport candidate: fixed loopback backend, required HTTPS enrollment, read-only Tailscale/backend preflight, and separate foreground-Serve service units. Preliminary local TLS acceptance passes.
-- [ ] Complete private HTTPS production integration. V1 is restricted to the owner account/devices; distinct employee/admin tailnet policy testing is deferred by user decision (2026-11-10), not proven. See [real-tailnet evidence](admin-private-access.md#real-personal-tailnet-acceptance--2026-11-09).
+- [ ] Complete private HTTPS production integration. Verify access policy with distinct administrator and employee identities. See [real-tailnet evidence](admin-private-access.md#real-personal-tailnet-acceptance--2026-11-09).
 - [x] Personal-tailnet full-VM acceptance: nine real HTTPS/authentication peer checks and user-confirmed phone cellular HTTPS/sign-in passed (2026-11-09).
 - [x] Certificate issuance and controlled renewal/rotation passed without exporting private keys or changing the clock. Natural scheduled renewal remains unobserved (2026-11-09).
 - [x] Six actual HTTPS/Serve lifecycle checks passed, including stop, process crash, backend dependency, direct-backend isolation and ordinary reboot. Lab accounts/runtime units removed; node logged out and tailscaled stopped/disabled (2026-11-09).
@@ -128,7 +96,6 @@ See [prototype protocol](identity-prototype.md).
 - [x] Fix installed-image machine-ID persistence exposed by CI run 42582007436: restore a per-device durable ID in initramfs before systemd, keep enrollment binding strict, and hash both ID files in the lifecycle gate. Eight native checks (including real initramfs packaging) and four lifecycle fixture checks passed; full image rerun remains pending.
 - [x] Full BIOS and UEFI ISO install tests passed in run 42585992507: locked enrollment, both machine-ID files, live log/archive/manifest and historical lookup survive signed A/B promotion and corrupted-slot fallback; administration stays disabled. The run's separate smoke fixture failed on runner-owned persistence; its offline ownership repair passed native checks and awaits CI rerun.
 - [x] Complete [PR #22 CI run 42589005839](https://github.com/jcyrus/smolofis/actions/runs/42589005839) passed on `2d1a0df`: compilation/lint/advisories/unit tests, ISO assembly, smoke boot, BIOS and UEFI installation, signed test-bundle A/B upgrade and corrupted-slot rollback. Runtime/saved machine IDs, locked enrollment and audit history survive; administration stays disabled. Release job skipped for the draft PR; no nightly publication or production upgrade occurred (2026-11-09).
-- [x] Publish and validate production-signed dev.78 with administration disabled, then complete the backed-up server rollout and post-checks under R1 (2026-11-09).
 - [ ] Assess physical storage power-loss durability before claiming hardware-level guarantees; VM termination and syscall fault tests do not establish device-cache power-loss behavior.
 - [x] Local operation receipts/correlation: schema-v2 state atomically records the latest applied operation ID; audit authorization/completion/uncertainty are correlated. Host regressions, native completion-write process crash, legacy-v1 read, and real VM-reboot receipt recovery passed (2026-11-09). Known-ID history lookup is recorded above; general operation journaling and appliance upgrade/rollback integration remain pending. See [operation receipts](admin-operations.md).
 - [x] Audit crash-tail hardening: preserve incomplete records and refuse new appends; sign-in issues no session/cookie on tail/capacity failure. Four-process append and write-error regressions pass on macOS (2026-11-09). Complete operation/recovery auditing remains pending; personal-tailnet HTTPS/Serve acceptance subsequently passed.
@@ -343,32 +310,23 @@ failures and never log credentials.
   with warnings denied, formatting and whitespace checks pass. The complete
   durable-auditing milestone remains open; this step covers authentication only.
 
-
-- Live production status rechecked after starting image validation (2026-11-09):
-  `192.168.1.17` reports dev.73, `smolofis-panel` active, and `/console` HTTP 404.
-  No `SMOLOFIS_CONSOLE_ENABLED` service environment entry was present.
-  Administration remains disabled; no production configuration was changed.
-
 ### Account-only private access follow-up — 2026-11-10
 
-- [x] Record user-approved v1 owner-account/devices-only scope. Separate employee network-policy testing is deferred and must precede adding other users or sharing administration.
+- [x] Accept the single-administrator test scope. Verify network policy before extending access to other users.
 - [x] Clean up reactivated HTTPS trial `135d5487`: temporary accounts/configuration and foreground Serve removed; lab logged out and tailscaled stopped/disabled.
-- [x] Configure production Tailscale `accept-dns=false` to preserve NetworkManager DNS; resolver hash unchanged and external DNS lookup passed. Add the same default to source connection/autoconnect helper.
-- [ ] Validate DNS health after an authorized production tailnet connection. The existing resolve1 warning remains in stopped-node status; configuration alone does not establish connected acceptance.
+- [ ] Verify DNS behavior on an enrolled appliance before enabling private administration.
 
 ### Operation discovery follow-up — 2026-11-10
 
 - [x] Implement root-only selected-file `console-operation-list` preview: protected bounded snapshot, 4096-operation cap, consistent completion validation, lexical IDs, unknown outcomes and explicit partial-tail status.
 - [x] Validate operation listing through the packaged wrapper on native Linux: eight checks passed for standard-log discovery, read-only archive overrides, retained real crash/unknown outcomes, busy locks, ownership/mode/links, malformed/orphan records, size/missing/empty history, non-root/argument denial and unchanged bytes. Private evidence: `operation-listing-0ec98ed3f7` (2026-11-10).
-- [x] Review and publish operation-listing and DNS-helper changes through PR #23/main CI and dev.80 rollout, recorded below. Archive discovery/pagination and complete operation journaling remain open.
+- [x] Review and publish operation-listing and DNS-helper changes through PR #23 and main CI. Archive discovery/pagination and complete operation journaling remain open.
 
 - [x] Open draft [PR #23](https://github.com/jcyrus/smolofis/pull/23) at `278cf0c` for operation listing, DNS-preserving connection defaults and retained lab evidence. Local validation: 71 Rust tests passed, one manual fixture ignored; Clippy/formatting/ShellCheck/Python checks passed. Full [CI run 42759101013](https://github.com/jcyrus/smolofis/actions/runs/42759101013) was queued on 2026-11-10.
 - [x] Verify [PR #23 CI run 42759101013](https://github.com/jcyrus/smolofis/actions/runs/42759101013) completed successfully on the latest PR head `278cf0c8e3c9d95b8123cf37c3637004995a628d`: compile/lint/advisories/unit tests, ISO assembly, QEMU smoke, BIOS and UEFI install/reboot acceptance all passed. CodeRabbit status is successful. Release publication was skipped for the draft PR (2026-11-10).
 - [x] Mark PR #23 ready and merge the tested head as `bdc0e9f5bf2aa5a7f7c8557b9380187bcbcdda10` (2026-11-10).
 - [x] Verify [main CI/publication run 42767153841](https://github.com/jcyrus/smolofis/actions/runs/42767153841) passed all six jobs, including BIOS/UEFI installation and release publication. Signed nightly `0.1.0-dev.80` published from merge `bdc0e9f5bf2aa5a7f7c8557b9380187bcbcdda10`; nightly tag matches that commit (2026-11-10).
 - [x] Download dev.80 manifest/signature/checksum sidecar and verify against `config/release/allowed_signers`. Signed ISO SHA256 `94ac377cf64fe94fd555088884aef2d3fc899ddbd887b9c5062b8842b711bd14` matches the sidecar and GitHub asset digest; ISO size 962904064 bytes. Full ISO download/hash remains part of server staging.
-- [x] Upgrade production to dev.80 using the pinned signed ISO, full downloaded SHA256 verification and fresh readable backup `20261110T072254Z`. System-b promoted after ready; system-a/dev.78 retained. Boot ID `fba54147-5879-4e24-9aa5-9fa60256568c`; both machine-ID hashes unchanged, no failed units, healthy core services, persisted Coolify user, public dashboard 200 and admin/login/assets 404. Candidate admin units and enrollment remain absent. Staging/evidence: `/var/lib/smolofis/dev80-stage.VIug5A/` (2026-11-10).
-- [ ] Validate Tailscale DNS preference durability after actual enrollment: the unjoined node reset `CorpDNS` to true across reboot despite a persistent state directory. Reapplied false live; installed dev.80 manual/autoconnect helper explicitly passes `--accept-dns=false`. Connected acceptance remains pending; node still `NeedsLogin`, Serve empty.
 
 ### Durable receipt journal follow-up — 2026-11-10
 
@@ -389,7 +347,6 @@ failures and never log credentials.
 - [x] Verify [PR #24 CI run 42800140945](https://github.com/jcyrus/smolofis/actions/runs/42800140945) passed on latest head `9369bd314eddc867acb24e8b3c648944c3c1e973`: compile/lint/advisories/unit/Python checks, ISO assembly, smoke, BIOS and UEFI installation. Both firmware logs explicitly confirm checkpoint-only history readability after signed update promotion and corrupted-slot fallback. Publication skipped for draft PR (2026-11-10).
 - [x] PR #24 merged as `a2f3da08afcebdb5b4be4345a6c3f588dc747f29` on 2026-11-10; merge confirmed via GitHub.
 - [x] Verify [main CI/publication run 42840650291](https://github.com/jcyrus/smolofis/actions/runs/42840650291) passed all six jobs on merge `a2f3da08afcebdb5b4be4345a6c3f588dc747f29`, including BIOS/UEFI tests and release publication. Nightly dev.82 published; downloaded manifest signature verifies against the release signer. Signed ISO hash `d7e4435b0eb2e2cbc845f2267982180f32147ce8a86c61dc8d300266509288c1` matches the checksum sidecar and GitHub asset digest. Full ISO download/hash verification remains part of staging. Older-version writers and hardware power-loss durability retain separate limits.
-- [x] Deploy dev.82 on 2026-11-11 using the installed updater, trusted manifest signature and full downloaded ISO hash `d7e4435b0eb2e2cbc845f2267982180f32147ce8a86c61dc8d300266509288c1`. Fresh backup `20261111T032720Z` tar archives and PostgreSQL dump listed successfully. System-a promoted after ready; system-b/dev.80 retained. Boot ID `f2183338-7718-412d-8f62-2339ccfac5f7`, machine-ID hashes unchanged, no failed units, healthy core containers and persisted Coolify user. Console/login/assets return 404 and candidate admin units/configuration remain absent. Tailscale `NeedsLogin`, Serve empty. Evidence `/var/lib/smolofis/dev82-stage.UNJR3R/`.
 
 ### General operation journal preview — 2026-11-11
 
@@ -398,7 +355,7 @@ failures and never log credentials.
 - [x] Host validation: 76 tests passed, one manual fixture ignored. Clippy, formatting, ShellCheck and Python syntax checks passed. Final native acceptance passed 19 checks for packaged commands/listing, real identity success/failure, concurrency/root/ID guards, foreign/corrupt/unsafe stores, EIO at six sync calls and nine process-crash boundaries. Evidence: `operation-journal-56088655dc`.
 - [x] Review/publish the root-command journal preview through PR #25 and main CI, including installed-image persistence/recovery/fallback acceptance; dev.84 release verification is recorded below.
 - [x] Implement worker/API integration and directory actor attribution in the opt-in preview below.
-- [ ] Additional mutation kinds, retention/export and UI integration remain pending. Production remains dev.82 with administration disabled.
+- [ ] Additional mutation kinds, retention/export and UI integration remain pending.
 
 ### General journal lifecycle and review — 2026-11-11
 
@@ -408,7 +365,6 @@ failures and never log credentials.
 - [x] Verify [PR #25 CI run 42958095493](https://github.com/jcyrus/smolofis/actions/runs/42958095493) passed on latest head `ffa6df535f6ab06ce6e360f4f551e8a8272d0852`. Both BIOS/UEFI logs confirm journal recovery, fresh identity execution, preserved completed results and post-rollback history. Compile/ISO/smoke checks passed; draft publication skipped.
 - [x] Merge tested PR #25 as `2976c61e17deb43535d642de2c6ae690206a3326` on 2026-11-11.
 - [x] Verify [main CI run 42961750775](https://github.com/jcyrus/smolofis/actions/runs/42961750775) passed all six jobs, including BIOS/UEFI journal recovery/execution, signed upgrade, fallback and publication. Nightly dev.84 published from `2976c61e17deb43535d642de2c6ae690206a3326`; nightly tag matches. Downloaded manifest signature verifies. Signed ISO SHA256 `87602f9ce170a9e591674712734b24fbfee9b8e3a772a80574f14a8826ac60d0` matches the checksum sidecar and GitHub asset digest (962738176 bytes). Full ISO download/hash remains staging work.
-- [x] Supersede the optional dev.84 rollout with the verified dev.88 production rollout below; administration remains disabled.
 
 ### Authenticated worker/journal API preview — 2026-11-11
 
@@ -417,7 +373,7 @@ failures and never log credentials.
 - [x] Host validation: 80 tests passed, one manual fixture ignored; Clippy, formatting and Python checks passed. Nine native full-kernel API checks passed with real LDAPS, UID-65534 backend, UID-0 worker, CSRF/Origin/actor/header forgery rejection, peer/path guards, real GUID/UID attribution, unknown-ID handling, directory revocation, outage preservation and verified older-writer refusal. Evidence: `management-api-a4bace1931`.
 - [x] Validate actual systemd execution with the candidate management/journal drop-ins: 11 checks passed, including real LDAPS login, sandbox probes, attributed identity-check execution, durable history after worker restart and outage preservation. Evidence: `management-sandbox-ec9f20a22a`. Temporary services, accounts and live journal fixtures were removed.
 - [x] Verify [PR #26 CI run 42973801955](https://github.com/jcyrus/smolofis/actions/runs/42973801955) passed on `f74644b1a783ae3297e7766791d24e979540da7d`: compile, ISO, smoke, BIOS and UEFI checks passed; UEFI logs confirm interrupted journal recovery, a fresh identity check and history preservation after rollback. Draft publication was skipped.
-- [x] Complete real HTTPS acceptance for PR #26 publication using its exact CI artifact; 15 peer checks and user browser/mobile acceptance passed below. Initial native API acceptance used a private loopback proxy-style fixture. Production enablement still requires separate integration. New drop-ins are excluded from image installation; production remains dev.82 with administration disabled.
+- [x] Complete real HTTPS acceptance for PR #26 publication using its exact CI artifact; 15 peer checks and user browser/mobile acceptance passed below. Initial native API acceptance used a private loopback proxy-style fixture. Production enablement still requires separate integration. New drop-ins are excluded from image installation.
 - [ ] Service/account mutation kinds and their UI flows, retention/export and production integration remain pending. The identity-check UI flow is complete.
 
 - [x] Resume the previously deferred HTTPS acceptance on 2026-11-11: user approved the lab device and confirmed all new operation-flow browser steps worked. Final evidence is recorded below; production enablement remains separately gated.
@@ -438,26 +394,23 @@ failures and never log credentials.
 - [x] User confirmed all browser/mobile steps worked: no certificate warning, directory sign-in, identity check, retained Completed result after history refresh and denied access after sign-out. Temporary trial is now stopped.
 - [x] Lock and clean up owned lab services/accounts/Serve/journal after browser acceptance; log out and stop/disable lab Tailscale. Final acceptance and archived journal retained in `private-https-409cb462`; live fixtures removed.
 - [x] Record completed HTTPS/user acceptance in PR #26 and mark it ready for review. Final head remains tested `38a6a3875f5e09a4d3bb9ff8f40e76bb2f4a291c`; GitHub reports CLEAN, all checks passed.
-- [x] Merge PR #26 as `6e52edf8d461351ac6e2d78b4d91400b2d08763c`; verify [main CI 42993088629](https://github.com/jcyrus/smolofis/actions/runs/42993088629) passed all six jobs and published dev.88. Trusted manifest signature passed; ISO SHA256 `9651bfbdbff47e29c4adbe3e53da94bfbf568bd045cb7788aaf21a7741c25447` matches the checksum sidecar and GitHub asset digest (962945024 bytes). Full ISO download/hash remains staging work. Production administration remains disabled.
-- [x] Deploy dev.88 to `192.168.1.17` on 2026-11-11: full ISO SHA256 verified; updater backup `20261111T101057Z` tar archives and PostgreSQL dump contents list passed. System-b booted/promoted; system-a/dev.82 retained. Boot ID `58389532-c3b6-4071-8449-10c00d779e7f`; machine-ID hashes, repository paths and Coolify user count (1) unchanged; core containers healthy, no failed units. Gitea 28.2.0. Console/login/operations/assets remain 404; management units/config absent; no 8091/445 listeners; Tailscale NeedsLogin and Serve empty. Evidence `/var/lib/smolofis/dev88-stage.hLzRfm/`.
+- [x] Merge PR #26 as `6e52edf8d461351ac6e2d78b4d91400b2d08763c`; verify [main CI 42993088629](https://github.com/jcyrus/smolofis/actions/runs/42993088629) passed all six jobs and published dev.88. Trusted manifest signature passed; ISO SHA256 `9651bfbdbff47e29c4adbe3e53da94bfbf568bd045cb7788aaf21a7741c25447` matches the checksum sidecar and GitHub asset digest (962945024 bytes). Full ISO download/hash remains staging work.
 
 - [ ] Next: implement production administration provisioning and acceptance (directory enrollment, private HTTPS, worker/audit/journal permissions and connected DNS validation) before enabling the console.
 
 ### Production provisioning foundation — 2026-11-11
 
-- [x] Inspect production prerequisites: dev.88 has no Samba AD, directory configuration or enrollment; the operator selected a private local directory namespace. Default realm `OFFICE.SMOLOFIS.INTERNAL`, DNS domain `office.smolofis.internal`, short domain `SMOLOFIS`. Keep the existing LAN/mDNS name and Tailscale HTTPS name separate.
 - [x] Implement root-only `smolofis-admin console-setup-check`: a bounded, redacted JSON inventory of 14 pre-start prerequisites. It checks real LDAPS reader binding/naming context/admin group, panel file access, enrollment, audit/journal permissions, reviewed-unit file presence/ownership, worker UID and Tailscale origin/certificate/empty-Serve prerequisites. It never provisions, initializes, repairs or starts anything.
 - [x] Pass 82 host tests (one manual fixture ignored), Clippy/formatting/ShellCheck/Python checks and nine native read-only/error-path acceptance groups on final binary SHA256 `99ebacde9d5e7c5211c307ee55ad4235ec641b11648d6cf5cf49a1eb298696a9`. Native evidence: `production-preflight-819d0c829a`.
-- [x] Run the validated candidate as a separate read-only inventory on production. Installed appliance, saved identity and panel account passed; 11 setup prerequisites remain. Configuration hashes stayed unchanged, core state stayed ready, candidate services remained absent and admin endpoints stayed 404. Evidence `/var/lib/smolofis/console-preflight-preview.LUlYNZ/`. Installed binary remains dev.88.
 - [x] Open draft [PR #27](https://github.com/jcyrus/smolofis/pull/27) for the read-only production setup checker and acceptance records.
 - [x] Verify [PR #27 CI run 43005263328](https://github.com/jcyrus/smolofis/actions/runs/43005263328) passed on `5bb877887a004840665cfb3c8c658a594e06c496`: compile/ISO/smoke and BIOS/UEFI install/upgrade/fallback passed; UEFI logs confirm the packaged blocked-state report after upgrade and rollback. PR #27 is ready for review; publication skipped.
 - [ ] Implement native office directory provisioning, persistent DNS/LDAPS certificate and reader/admin-group setup, lifecycle/backup integration, then console installation/start/stop/recovery wiring. Production remains disabled until these integration checks pass.
 
 ### Offline native directory bootstrap — 2026-11-12
 
-- [x] Implement a repository-only native bootstrap candidate using protected explicit plans, generated root-only break-glass credentials, the Samba 4.22 Python API, native SYSVOL ACLs, persistent serialization and synced phase metadata. It starts no service and changes no host resolver/Samba configuration. The DC internal name is `smolofis-dc.office.smolofis.internal`; the LAN/mDNS appliance name is separate.
+- [x] Implement a repository-only native bootstrap candidate using protected explicit plans, generated root-only break-glass credentials, the Samba 4.22 Python API, native SYSVOL ACLs, persistent serialization and synced phase metadata. It starts no service and changes no host resolver/Samba configuration. The directory hostname is distinct from the appliance’s LAN name.
 - [x] Preserve existing prepared identity/data on identical re-entry; reject changed plans, foreign identity, unsafe/missing artifacts and automatic replay of failed/interrupted work. Failed private evidence stays retained.
-- [x] Pass five host plan tests and 12 final native ext4 checks, including actual AD provisioning/SYSVOL ACLs, credential privacy, unchanged global state, idempotence, unsafe secret modes, failure retention and SIGKILL/no-replay. Evidence: `office-bootstrap-39ae454a07`. Temporary test markers/mounts removed; production remains dev.88 with administration disabled.
+- [x] Pass five host plan tests and 12 final native ext4 checks, including actual AD provisioning/SYSVOL ACLs, credential privacy, unchanged global state, idempotence, unsafe secret modes, failure retention and SIGKILL/no-replay. Evidence: `office-bootstrap-39ae454a07`. Temporary test markers/mounts removed.
 - [x] Open draft [PR #28](https://github.com/jcyrus/smolofis/pull/28) for the offline bootstrap candidate, based on PR #27.
 - [x] Merge PRs #27 and #28. [Main CI](https://github.com/jcyrus/smolofis/actions/runs/43157156964) passed ISO smoke, BIOS/UEFI install and publication for dev.94.
 

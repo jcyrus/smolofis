@@ -3,10 +3,6 @@
 Status on 2026-11-09: M0 feasibility acceptance is complete for the tested v1
 topology, including native Windows and macOS permissions. Production identity,
 share-management, security and lifecycle integration remain M1/M3–M6 gates.
-The temporary Windows lab relay on `192.168.1.17` was removed after acceptance;
-no production Samba/directory/share service was installed or enabled. The server
-remains on dev.78, ready, with administration disabled and no SMB listener.
-
 The accepted implementation direction remains a native Samba AD directory in
 a full-kernel appliance OS (validated in the lab VM), a separate domain-member file service, and Gitea
 using certificate-verified LDAP. Directory users/groups are the identity source;
@@ -78,94 +74,36 @@ recorded below. This is a feasibility decision, not permission to enable
 unfinished production administration or expose the lab permanently.
 
 
-## Windows acceptance connection prepared — 2026-11-09
+## Native Windows test transport
 
-A temporary two-hour SSH relay is available for a Windows 11 24H2-or-newer
-client. The workstation forwards its loopback 11445 to the isolated restored
-VM's loopback 1445. A reverse SSH forward makes it reachable only at production
-server loopback 127.0.0.1:11445. Windows creates its own SSH local forward through
-the existing server SSH service and uses SMB's alternative TCP-port mapping.
-The server has no port-445 listener or Samba installation; no LAN SMB port,
-firewall change, tailnet change, or administration enablement was introduced.
+The test used a temporary SSH relay to an isolated lab share. The test required
+a standard-port relay for Windows clients whose SMB tools lacked alternate-port
+support. The listener was limited to the test client and removed after
+acceptance. Use only synthetic identities and files for lab tests.
 
-`python3 scripts/dev/identity/vm/windows-access.py start|status|stop` manages
-only these task-owned SSH masters. Auto-expiry and manual cleanup are supported.
-Private session metadata and synthetic credentials stay in ignored lab storage.
-Do not commit account passwords. An authenticated native macOS read through the
-complete production-loopback relay returned the retained lab evidence file;
-the validation mount and its extra local forward were cleaned up afterward.
-This proves relay connectivity, not native Windows permission acceptance.
-
-Windows tests remain pending: M0\alice read/write/delete, M0\reader read but
-write denied, and M0\outsider share connection denied. Disconnect the test
-mapping between users and preserve exact error codes if credentials conflict.
-The lab share is `projects`; production web-login credentials are not SMB test
-credentials. No production share is being tested or exposed.
-
-
-Windows version probing reported 23H2/build 22631.6199 and no TcpPort cmdlet
-parameter. Alternative-port instructions therefore do not apply. A temporary
-runtime-only socket proxy now listens on production IPv4 192.168.1.17:445 and
-forwards to the existing loopback-only lab relay. A dedicated nftables input
-chain permits only Windows client 192.168.1.58 (plus local validation) and drops
-other sources for that port. No Samba installation, production share, permanent
-firewall rule, or enabled-on-boot service was added. The proxy runs as nobody
-with hardening and no capabilities. Runtime files are under
-`/run/smolofis-m0-windows-relay/` and `/run/systemd/system/`; cleanup timer
-`smolofis-m0-windows-relay-cleanup.timer` stops proxy/socket and deletes its own
-nftables table at 18:59:30 +07 on 2026-11-09, before the SSH relay expires.
-Manual stop: `sudo /bin/sh /run/smolofis-m0-windows-relay/stop.sh` on the server,
-or the workstation helper's `stop` action while its SSH master is available.
-
-Authenticated native SMB read through the standard-port proxy succeeded.
-A non-allowlisted workstation connection was blocked, confirmed by nftables
-counters; packets from the Windows client reached the allow rule. These are
-connectivity checks only; Windows read/write/read-only/denied role results are
-still pending. The user can now map `\\192.168.1.17\projects` using normal SMB
-syntax and the synthetic M0 credentials. Activation status does not add the
-missing alternative-port feature to Windows 23H2. Administration remains off.
-
-
-Windows writer acceptance passed on 2026-11-09: the user reported an OK Z:
-mapping to the lab projects share, read the retained cold-restore evidence,
-wrote/read the Windows probe and deleted it without an error. The client is
-Windows 11 23H2/build 22631.6199 and uses the source-IP-restricted standard-port
-relay. Prior failed attempts included the local ADMIN-PC account; the explicit
-lab mapping was used for the successful test. Reader read/write-denial and
-outsider authorization denial remain pending, so the overall Windows gate
-is still open. Lab-only passwords were simplified by user request and verified
-with fresh SMB authentication; credential values are not recorded here.
-
-
-Windows read-only acceptance passed on 2026-11-09: the user mapped Z: as
-M0\reader, read the retained cold-restore evidence, and received Access denied
-when creating `windows-reader-check.txt`. This is the expected read-only result.
-Outsider authentication-plus-share-denial correlation remains pending.
-
+The optional `scripts/dev/identity/vm/windows-access.py` helper takes an
+explicit lab SSH destination in `SMOLOFIS_WINDOWS_LAB_RELAY`, such as
+`lab-user@relay.example.invalid`. The helper manages the temporary SSH relay
+and its expiry. Set the same destination for startup, status, and cleanup.
 
 ## Final native Windows acceptance and cleanup — 2026-11-09
 
 | Account | Native Windows result | Correlation |
 | --- | --- | --- |
-| M0\alice | OK mapping, retained-file read, probe write/read/delete | NTLMv2 status OK from ADMIN-PC; probe absent after deletion |
-| M0\reader | OK mapping and retained-file read; probe creation Access denied | NTLMv2 status OK from ADMIN-PC; denied write created no file |
+| M0\alice | OK mapping, retained-file read, probe write/read/delete | NTLMv2 status OK from the Windows test client; probe absent after deletion |
+| M0\reader | OK mapping and retained-file read; probe creation Access denied | NTLMv2 status OK from the Windows test client; denied write created no file |
 | M0\outsider | Mapping failed with Windows System Error 5, Access denied | NTLMv2 status OK, then explicit projects tree-connect NT_STATUS_ACCESS_DENIED |
 
 Credential-free auth metadata, exact Outsider denial excerpt, client build and
 user-confirmed outcomes are retained privately in the restored lab guest at
 `/var/lib/smolofis-identity-machine-lab/windows-acceptance-bd98aa8abf/`.
-The tests used Windows 11 23H2/build 22631.6199 and the native Windows SMB client;
-no SMB1/guest access or weaker authentication was enabled for acceptance.
-The client already reported a nondefault insecure-guest setting; it was not
-used to grant access and was not changed by these tests. All successful named
-account sessions used NTLMv2. Earlier failures included local ADMIN-PC\Admin;
-explicit lab credentials and a copy-safe UNC path were used for acceptance.
+The tests used the native Windows SMB client. All successful named-account
+sessions used NTLMv2.
 
 The member's pre-diagnostic configuration was restored and DC verbosity reset.
 Both SSH masters stopped, standard-port proxy/socket stopped, its runtime unit
 files removed, cleanup timer stopped, and only its dedicated nftables table
-was deleted. Post-cleanup production checks show no 445 or 11445 listener,
-no failed units, phase ready and /console HTTP 404. The lab is isolated again.
+was deleted. The lab is isolated again.
 
 The v1 topology decision is native Samba AD with real kernel/filesystem ACL
 support, a separate ADS-member file service, and Gitea using verified LDAP plus

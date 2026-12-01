@@ -251,7 +251,7 @@ mod tests {
             cfg.bind_addr = address.parse().unwrap();
             assert!(cfg.validate().is_ok());
         }
-        for address in ["0.0.0.0:8090", "[::]:8090", "192.168.1.10:8090"] {
+        for address in ["0.0.0.0:8090", "[::]:8090", "10.83.0.10:8090"] {
             cfg.bind_addr = address.parse().unwrap();
             assert!(cfg.validate().is_err());
             cfg.console_enabled = false;
