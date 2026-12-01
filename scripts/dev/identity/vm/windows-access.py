@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import sys
@@ -13,7 +14,9 @@ spec = importlib.util.spec_from_file_location('lab', Path(__file__).with_name('l
 lab = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lab)
 lab.PORT = '12223'
-RELAY = 'smolofis@192.168.1.17'
+RELAY = os.environ.get('SMOLOFIS_WINDOWS_LAB_RELAY', '')
+if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*', RELAY):
+    raise SystemExit('Set SMOLOFIS_WINDOWS_LAB_RELAY to the lab SSH destination (user@host).')
 STATE = lab.STATE / 'windows-access.json'
 LAB_CONTROL = lab.STATE / 'windows-lab.sock'
 RELAY_CONTROL = lab.STATE / 'windows-relay.sock'

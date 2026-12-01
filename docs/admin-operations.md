@@ -147,7 +147,6 @@ After staging the rebuilt Linux binary and retaining operation-receipt evidence:
 python3 scripts/dev/identity/vm/lab.py check-operation-history
 ```
 
-
 ## Local audit maintenance
 
 The packaged root workflow is `sudo smolofis-admin console-audit-init` followed,
@@ -163,7 +162,6 @@ requirements, writer restart procedure, archive bounds, and partial failures.
 The archive command saves a snapshot and manifest before replacing the live log;
 a saved manifest alone never proves that replacement completed. No command
 automatically removes archives or enables browser administration.
-
 
 ## Signed-image lifecycle gate
 
@@ -194,7 +192,6 @@ release can understand schema-v2 enrollment. Older-reader compatibility and
 upgrade/rollback deployment policy remain release gates; preserve schema-v2
 state/history instead of rewriting it to appease an older binary.
 
-
 The first complete CI attempt, run 42577895520 on PR #22, passed compilation,
 ISO assembly and smoke tests but both install jobs stopped before fixture
 preparation because the helper accepted only the `qemu` virtualization label.
@@ -205,7 +202,6 @@ native component checks passed, including simulated `qemu`/`kvm` acceptance and
 `/var/lib/smolofis-identity-machine-lab/audit-workflow-17e925debf/`.
 Full signed A/B and rollback execution remains pending the corrected CI run.
 
-
 The second CI attempt (42582007436) passed the KVM guard, prepared the fixture,
 and promoted the signed update. It then correctly rejected enrollment because
 the volatile root supplied a different `/etc/machine-id` after reboot. An early
@@ -214,7 +210,6 @@ initramfs step now restores durable device identity before systemd starts;
 constraints. The lifecycle gate now checks both runtime and saved machine-ID
 bytes as well as enrollment/audit history. Full BIOS/UEFI acceptance remains
 pending the corrected image run.
-
 
 Run 42585992507 passed both complete BIOS and UEFI install jobs, including
 signed A/B promotion and corrupted-slot fallback, with unchanged enrollment,
@@ -227,7 +222,6 @@ including reproduction and repair of non-root copied inode ownership:
 `/var/lib/smolofis-identity-machine-lab/machine-id-4ae1dc0101/`.
 All-green CI remains pending the smoke fixture correction.
 
-
 Final CI run [42589005839](https://github.com/jcyrus/smolofis/actions/runs/42589005839)
 passed on commit `2d1a0df` (2026-11-09). Compilation, lint/advisory/unit checks,
 ISO assembly, smoke boot, and both complete BIOS/UEFI installation jobs are green.
@@ -237,40 +231,6 @@ disabled. This is acceptance of the candidate image and test-signed update bundl
 the release job was skipped for the draft PR. No production signing/publication,
 main merge, or server upgrade occurred. Physical storage power-loss durability,
 older-reader policy, and administration enablement retain their separate gates.
-
-
-## Production dev.78 rollout — 2026-11-09
-
-The authorized upgrade of `192.168.1.17` completed using the installed signed
-updater. Its manifest was verified against the server's trusted signers and
-pinned to dev.78; the downloaded ISO checksum matched
-`2a91dfa81d4683123c3487194a6a323294b3449df6ef27214b3a674449555313`.
-Updater backup `20261109T094858Z` completed before writing inactive system-a;
-all backup tar archives parsed and the PostgreSQL dump passed `pg_restore --list`.
-This checks archive readability, not a production restore exercise. The staging
-bundle and apply log remain under `/var/lib/smolofis/dev78-stage.xHwDNv/`.
-
-After reboot, dev.78 reached ready and its verifier promoted system-a with
-`Result=success`, `ExecMainStatus=0`, and an empty next_slot. The previous
-system-b/dev.73 kernel, initrd and squashfs remain available. Boot ID changed
-from `5854865d-67fd-4ecd-bc7b-2a006ae2bec8` to
-`917cebe9-f650-4e12-b742-eddd54f4a511`. No failed units remained. Docker, panel,
-infrastructure and SSH were active; core containers were healthy, Gitea reported
-28.2.0, the persisted Coolify users table contained one user, the dashboard
-returned 200, and the operator had an active user manager and runtime directory.
-
-The new early-boot step initialized durable identity on this previously
-unenrolled server. Its runtime machine-ID file matches the protected saved copy
-(mode 0644 runtime, 0600 saved under root-owned mode-0700 identity storage).
-This one-time adoption changes the former volatile ID. A second hardware
-reboot was not performed; repeated-boot/update identity persistence has separate
-full-ISO BIOS/UEFI CI acceptance. No enrollment binding was weakened or rewritten.
-
-Administration remains disabled: console, sign-in and console asset routes
-returned 404; worker/private-console units were not found; no console/auth
-service flags were configured. No identity/share management was enabled.
-Physical power-loss, Windows client, real tailnet/mobile and remaining
-management/lifecycle acceptance gates remain open.
 
 ## Root-only operation listing preview
 
@@ -327,38 +287,7 @@ The downloaded manifest verifies against the repository release signer. ISO hash
 `94ac377cf64fe94fd555088884aef2d3fc899ddbd887b9c5062b8842b711bd14`
 agrees across the signed manifest, checksum sidecar and GitHub asset digest.
 This metadata verification does not replace downloading/hashing the complete ISO
-before staging an upgrade. No production upgrade was performed; production
-remains dev.78 with administration disabled.
-
-## Production dev.80 rollout — 2026-11-10
-
-The authorized rollout downloaded the full pinned ISO to
-`/var/lib/smolofis/dev80-stage.VIug5A/`, verified its signature against the
-server's trusted signer and matched SHA256
-`94ac377cf64fe94fd555088884aef2d3fc899ddbd887b9c5062b8842b711bd14`.
-The installed updater created backup `20261110T072254Z`; every tar archive
-listed successfully and the PostgreSQL dump passed `pg_restore --list`.
-This establishes readability, not restore acceptance.
-
-Updater staging succeeded, followed by an authorized reboot. Dev.80 reached
-ready and system-b was promoted; system-a/dev.78 is retained. Kernel boot ID
-changed to `fba54147-5879-4e24-9aa5-9fa60256568c`. Runtime and saved machine-ID
-hashes match their pre-upgrade values. No failed units remain; Docker, panel,
-infrastructure and SSH are active. Core containers recovered, Gitea reports
-28.2.0, Coolify retains one user and the public dashboard returns 200.
-
-Console/login and actual `/assets/console.css` and `/assets/console.js` routes
-return 404. Candidate worker/backend/HTTPS units, auth configuration and
-enrollment remain absent; no 8091 or SMB 445 listener is present. The newly
-installed listing CLI correctly refuses an unconfigured audit file.
-
-Tailscale remains unjoined (`NeedsLogin`) and Serve is empty. Its state directory
-is on persistent ext4, but the disconnected node's live `CorpDNS=false` preference
-reset on reboot; it was reapplied without joining. The installed dev.80
-connection/autoconnect helper explicitly supplies `--accept-dns=false`.
-Do not claim durable connected DNS acceptance from this unjoined-node change;
-verify after enrollment. The earlier resolve1 warning remains in stopped-node
-health. Production administration was not enabled.
+before staging an upgrade.
 
 ## Preserving superseded receipts — implementation preview
 
@@ -391,7 +320,6 @@ search, or restored-device reconciliation is introduced by this preview.
 Older binaries do not understand the new typed event and can report audit
 history unavailable. Keep the new reader for checkpoint-bearing histories;
 validate upgrade/rollback handling before enabling production administration.
-Production remains dev.80 and has not received this implementation.
 
 Validation: 73 host tests passed (one manual browser fixture ignored) and Clippy,
 formatting/Python/whitespace checks passed. Eight native Linux checks passed,
@@ -505,7 +433,7 @@ python3 scripts/dev/identity/vm/lab.py check-receipt-faults
 ```
 
 Full appliance A/B upgrade/rollback with the checkpoint event and release CI
-remain pending. Production remains dev.80 with administration disabled.
+remain pending.
 
 ### Installed-image checkpoint fixture — 2026-11-10
 
@@ -538,27 +466,6 @@ Administration remains disabled throughout the test. The PR is open, draft and
 mergeable; release publication was skipped. No production upgrade occurred.
 This closes the installed-image checkpoint persistence/fallback gate for the
 candidate, not hardware power-loss durability or arbitrary older-writer safety.
-
-## Production dev.82 rollout — 2026-11-11
-
-The installed updater verified the trusted signed manifest and the complete ISO
-SHA256 `d7e4435b0eb2e2cbc845f2267982180f32147ce8a86c61dc8d300266509288c1`.
-Staging and logs are retained under `/var/lib/smolofis/dev82-stage.UNJR3R/`.
-Backup `20261111T032720Z` completed before slot replacement. Its tar archives
-and PostgreSQL dump listed successfully.
-
-After reboot, dev.82 reached ready and the verifier promoted system-a with
-`Result=success` and `ExecMainStatus=0`. System-b/dev.80 is retained. Kernel boot
-ID changed to `f2183338-7718-412d-8f62-2339ccfac5f7`. Runtime and saved machine-ID
-hashes match their pre-upgrade values. Core units are active, no failed systemd
-units remain, and core containers recovered healthy. Gitea reports 28.2.0,
-Coolify retains one user and the public dashboard returns 200.
-
-Console, login and console assets return 404. Candidate administration units,
-auth configuration and enrollment are absent. Ports 8091 and 445 have no
-listeners. The operation-list CLI refuses an unconfigured audit file as expected.
-Tailscale remains `NeedsLogin` with empty Serve configuration. Post-check result
-is retained in `postcheck-result.txt` in the staging directory.
 
 ## General operation journal preview
 
@@ -623,7 +530,6 @@ python3 scripts/dev/identity/vm/lab.py check-operation-journal
 ```
 
 This preview awaits release CI and installed-image lifecycle acceptance.
-Production runs dev.82 with administration disabled.
 
 ### General journal installed-image fixture — 2026-11-11
 
@@ -656,8 +562,7 @@ Nightly dev.84 was published and its tag matches the merge commit. The downloade
 manifest verifies against the trusted release signer. Signed ISO hash
 `87602f9ce170a9e591674712734b24fbfee9b8e3a772a80574f14a8826ac60d0`
 matches the checksum sidecar and GitHub asset digest. Full downloaded-image
-verification belongs to server staging. Production remains dev.82 with
-administration disabled. Worker/API and directory actor integration remain next.
+verification belongs to server staging.  Worker/API and directory actor integration remain next.
 
 ## Authenticated journal API preview
 
@@ -714,8 +619,7 @@ The journal uses optional actor fields to retain legacy root-record readability.
 The verified pre-attribution binary refuses new records on read/run/recover,
 preserving the original bytes. A socket timeout may occur while its blocking
 commit finishes; an execution permit remains held until that work ends. No
-automatic retry is performed by the API. Production runs dev.82 with
-administration disabled.
+automatic retry is performed by the API.
 
 ### Console identity checks
 
@@ -768,26 +672,3 @@ Evidence: `/var/lib/smolofis-identity-machine-lab/private-https-409cb462/`,
 including `https-peer-report.json`, `ci-artifact.json`, the archived journal and
 final acceptance record. This clears PR #26's HTTPS publication gate; production
 administration remains disabled and requires its own integration acceptance.
-
-## Production dev.88 rollout — 2026-11-11
-
-The installed updater verified dev.88's trusted manifest signature and complete
-ISO SHA256 `9651bfbdbff47e29c4adbe3e53da94bfbf568bd045cb7788aaf21a7741c25447`.
-Backup `20261111T101057Z` completed before replacing system-b. All backup tar
-archives parsed, and the PostgreSQL dump table of contents listed successfully.
-The update was staged without reboot so backup inspection completed first.
-
-After reboot, dev.88 reached ready and the verifier promoted system-b with
-Result=success and ExecMainStatus=0. System-a/dev.82 remains available as the
-previous slot. Boot ID changed to `58389532-c3b6-4071-8449-10c00d779e7f`. Runtime and saved
-machine-ID hashes, repository paths and the Coolify user count (1) match
-the baseline. All prior containers returned running with healthy status wherever
-a health check exists; no failed systemd units remain. Gitea reports 28.2.0.
-
-Public dashboard and liveness return 200. Console, sign-in, operations API and
-console assets return 404; candidate administration units/auth/enrollment remain
-absent. No listeners exist on 8091 or 445. Tailscale remains NeedsLogin and Serve
-configuration is empty. Production administration is still disabled.
-
-Protected staging, baseline, backup reference, apply log and post-check results
-are retained under `/var/lib/smolofis/dev88-stage.hLzRfm/`.

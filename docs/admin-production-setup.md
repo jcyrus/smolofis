@@ -1,17 +1,15 @@
 # Production console setup prerequisites
 
-Production `192.168.1.17` runs dev.101 with administration disabled. It has no
-production office directory, console directory configuration or enrollment yet.
-The existing Linux operator and Gitea/Coolify application administrators do not
-automatically become office directory accounts or console administrators.
+The Linux operator and application administrators need separate directory
+accounts if they will use the admin console.
 
-The selected server-hosted directory uses a private local namespace:
+The following examples use a synthetic private directory namespace:
 
 | Setting | Planned value |
 |---|---|
-| DNS domain | `office.smolofis.internal` |
-| AD realm | `OFFICE.SMOLOFIS.INTERNAL` |
-| Short domain | `SMOLOFIS` |
+| DNS domain | `example.internal` |
+| AD realm | `EXAMPLE.INTERNAL` |
+| Short domain | `EXAMPLE` |
 
 ICANN reserved `.internal` for private-use applications in its
 [29 July 2024 resolution](https://www.icann.org/en/board-activities-and-meetings/materials/preliminary-report-special-meeting-of-the-icann-board-29-07-2024-en).
@@ -63,9 +61,8 @@ loopback backend before starting the private HTTPS listener.
 
 ## Remaining provisioning work
 
-The installed dev.101 preflight on 2026-11-28 passed 3 of 14 checks. It verified
-the installed appliance, saved machine identity, and dedicated panel account.
-The 11 pending checks translate into the following work.
+Run the read-only preflight on the target appliance and use the results to
+select the required provisioning steps.
 
 | Order | Work | Pending checks |
 |---|---|---|
@@ -321,15 +318,6 @@ passed with real LDAPS, reader/context/group failures, unsafe/inaccessible
 secrets and logs, incorrect worker UID, locked enrollment, machine mismatch,
 non-root denial and unchanged protected input inventories. Native evidence is
 `production-preflight-819d0c829a`.
-
-The same validated Linux candidate was staged separately on production, SHA256
-`99ebacde9d5e7c5211c307ee55ad4235ec641b11648d6cf5cf49a1eb298696a9`.
-Three prerequisites passed: installed appliance, saved machine identity and panel
-account. The other 11 remain blocked, starting with the missing office directory.
-Configuration hashes were unchanged after the check, core services remained
-ready, candidate units remained absent and administration endpoints stayed 404.
-Evidence: `/var/lib/smolofis/console-preflight-preview.LUlYNZ/`. The installed
-panel was not replaced and remains dev.88.
 
 Main CI for dev.94 passed the BIOS/UEFI installed-image workflow, including the
 packaged preflight check after signed upgrade and fallback.

@@ -5,8 +5,8 @@ import bootstrap
 
 class PlanTests(unittest.TestCase):
     def setUp(self):
-        self.plan = {'version': 1, 'dns_domain': 'office.smolofis.internal', 'short_domain': 'SMOLOFIS',
-                     'hostname': 'smolofis-dc', 'address': '192.168.1.17', 'forwarder': None}
+        self.plan = {'version': 1, 'dns_domain': 'example.internal', 'short_domain': 'EXAMPLE',
+                     'hostname': 'smolofis-dc', 'address': '10.83.0.10', 'forwarder': None}
 
     def test_explicit_private_plan_and_stable_digest(self):
         self.assertEqual(bootstrap.validate_plan(self.plan), self.plan)
@@ -16,18 +16,18 @@ class PlanTests(unittest.TestCase):
         for key, value in [('dns_domain', 'office.local'), ('dns_domain', 'office..internal'),
                            ('dns_domain', 'Office.internal'), ('dns_domain', 'office.internal\npath=x'),
                            ('short_domain', 'OFFICE;id'), ('short_domain', 'A'*16),
-                           ('hostname', 'smolofis'), ('hostname', '../escape')]:
+                           ('hostname', 'example'), ('hostname', '../escape')]:
             plan = dict(self.plan, **{key:value})
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 bootstrap.validate_plan(plan)
 
     def test_address_and_forwarder_validation(self):
         for key, value in [('address', '127.0.0.1'), ('address', '8.8.8.8'), ('address', '::1'),
-                           ('forwarder', '192.168.1.17'), ('forwarder', '127.0.0.1'),
+                           ('forwarder', '10.83.0.10'), ('forwarder', '127.0.0.1'),
                            ('forwarder', '224.0.0.1'), ('forwarder', '0.0.0.0')]:
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 bootstrap.validate_plan(dict(self.plan, **{key:value}))
-        self.assertEqual(bootstrap.validate_plan(dict(self.plan, forwarder='192.168.1.1'))['forwarder'], '192.168.1.1')
+        self.assertEqual(bootstrap.validate_plan(dict(self.plan, forwarder='10.83.0.1'))['forwarder'], '10.83.0.1')
 
     def test_fields_and_duplicate_keys_are_strict(self):
         for change in ({'version': True}, {'version': 2}, {'address': 123}):

@@ -132,7 +132,7 @@ sudo smolofis-backup push               # copy now; nightly backups then copy au
 
 Backups contain secrets, so only send them somewhere you trust.
 
-On appliances with the standalone Office and Public SMB service, the nightly
+On appliances with the standalone SMB service, the nightly
 backup stores the share files, Samba configuration, and credential database
 in `standalone-smb.tar.gz`. A running Samba container stops while its files
 are archived. Extract that archive into a separate recovery directory to

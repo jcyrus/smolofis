@@ -47,7 +47,7 @@ for path in ('/etc/samba','/var/lib/samba'):
     subprocess.run(['mount','--bind',path,path],check=True)
     subprocess.run(['mount','-o','remount,bind,ro',path],check=True)
 base=Path('/var/lib/smolofis/directory');plan_file=Path('/etc/smolofis/directory-plan.json')
-plan={'version':1,'dns_domain':'office.smolofis.internal','short_domain':'SMOLOFIS','hostname':'smolofis-dc','address':'172.31.83.10','forwarder':None}
+plan={'version':1,'dns_domain':'example.internal','short_domain':'EXAMPLE','hostname':'smolofis-dc','address':'172.31.83.10','forwarder':None}
 checks=[]
 
 def passed(message):checks.append(message);print('PASS: '+message,flush=True)

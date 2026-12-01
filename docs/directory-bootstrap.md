@@ -7,8 +7,8 @@ provisioning packages with the distribution Samba units masked. Preparation
 leaves the host resolver and Samba service state untouched. Use a disposable
 installed test appliance until the lifecycle and recovery gates pass.
 
-The selected namespace is `office.smolofis.internal`, realm
-`OFFICE.SMOLOFIS.INTERNAL`, short domain `SMOLOFIS`. The directory controller's
+The sample namespace is `example.internal`, realm
+`EXAMPLE.INTERNAL`, short domain `EXAMPLE`. The directory controller's
 internal host name is `smolofis-dc`; its name must differ from the short domain.
 This does not rename the appliance's existing LAN/mDNS identity.
 
@@ -22,17 +22,16 @@ an explicit root-owned plan at `/etc/smolofis/directory-plan.json`:
 ```json
 {
   "version": 1,
-  "dns_domain": "office.smolofis.internal",
-  "short_domain": "SMOLOFIS",
+  "dns_domain": "example.internal",
+  "short_domain": "EXAMPLE",
   "hostname": "smolofis-dc",
-  "address": "192.168.1.17",
+  "address": "10.83.0.10",
   "forwarder": null
 }
 ```
 
-The address above is the current production address, not a generic default to
-copy onto another appliance. Address assignment/stability and DNS forwarding
-must be validated before runtime integration. `null` does not configure a
+Replace the lab address with an address assigned to the target appliance. Verify
+address stability and DNS forwarding before starting the directory. `null` does not configure a
 public DNS forwarder. Plans reject ambiguous/unknown fields, invalid names,
 mDNS suffixes, public/loopback DC addresses and invalid/self-referential
 forwarders. No default plan is copied into production.
@@ -123,7 +122,7 @@ Retain the previous still-valid set until the restart passes. A rename from
 ## Installed-image recovery rehearsal — 2026-11-30
 
 An isolated BIOS VM installed signed dev.101 and provisioned the intended
-`office.smolofis.internal` namespace using a synthetic private address. The
+`example.internal` namespace using a synthetic private address. The
 packaged service refused startup without the assigned address and with a leaf
 certificate for the wrong DNS name. It verified the planned address and LDAP
 SRV record over UDP and TCP, and the console preflight verified the LDAPS
