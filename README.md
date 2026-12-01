@@ -132,6 +132,13 @@ sudo smolofis-backup push               # copy now; nightly backups then copy au
 
 Backups contain secrets, so only send them somewhere you trust.
 
+On appliances with the standalone Office and Public SMB service, the nightly
+backup stores the share files, Samba configuration, and credential database
+in `standalone-smb.tar.gz`. A running Samba container stops while its files
+are archived. Extract that archive into a separate recovery directory to
+inspect or recover files. The Gitea and Coolify restore command leaves the
+live standalone SMB configuration and files in place.
+
 ---
 
 ## 🌐 Zero-Config Remote Access (Tailscale)

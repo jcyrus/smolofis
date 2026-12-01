@@ -5,8 +5,8 @@ Rust/Axum/Askama panel. Primary tasks: people and groups, shared folders, and
 service diagnosis. Central identities apply to hosted services; employee
 computer sign-in is deferred.
 
-Current production status (2026-11-28) is dev.101 on active `system-a` at
-`192.168.1.17`. Administration is disabled and `system-b` retains dev.88.
+Current production status (2026-12-01) is dev.103 on active `system-b` at
+`192.168.1.17`. Administration is disabled and `system-a` retains dev.101.
 
 Update this file with evidence as work completes. A checked milestone means
 its acceptance criteria have passed, not merely that code exists.
@@ -46,6 +46,23 @@ identity administration or replace M0/M1/M6 acceptance.
 - [x] Publish signed nightly `0.1.0-dev.101` from `ba6366ec8cca718be0425aecda109f14040c16ba`. [Main CI](https://github.com/jcyrus/smolofis/actions/runs/46125155749) passed all jobs. The signed manifest and full ISO verified against SHA256 `1d40a9b613241cff496916b755eae30d04eb451bc51ae10fa51e13a2b565e318`.
 - [x] Upgrade `192.168.1.17` on 2026-11-28. Backup `20261128T091910Z` passed archive and database-dump checks. The updater promoted `system-a`, and the dev.88 rollback files on `system-b` matched their pre-update hashes. The LAN dashboard reported ready, core containers recovered, and the machine identity, Gitea repository inventory, and Coolify user count matched their baselines. The directory service stayed disabled and the console routes returned 404. Evidence is in `/var/lib/smolofis/dev101-stage.5caql4/`.
 - [x] Run the read-only console preflight on installed dev.101. Three checks passed and eleven require provisioning. The [production setup checklist](admin-production-setup.md#remaining-provisioning-work) maps the results to the rehearsal and rollout steps.
+
+## R3 — Deliver Shared Folders with administration disabled
+
+- [x] Merge [PR #30](https://github.com/jcyrus/smolofis/pull/30) and publish signed nightly `0.1.0-dev.103` from `209c1b8f39085d706b65301e6b202a82816915d8`. [Main CI](https://github.com/jcyrus/smolofis/actions/runs/46401379447) passed QEMU smoke, BIOS install and reboot, and UEFI upgrade and rollback. Verified the release signature, build provenance, and full ISO SHA-256 `9997d69e751cad2b36f3083bfb0e5751a55ce79e6b07929d9fb2df8abcc0b544`.
+- [x] Upgrade `192.168.1.17` (2026-12-01). Backup `20261201T033522Z` passed archive and database-dump checks. The updater promoted `system-b` and the retained dev.101 slot hashes matched. Boot ID `cdf24bee-de3d-4697-95e0-31332aa52b9c`. The LAN dashboard through Traefik reported ready and the admin routes returned 404. Core services recovered, the machine ID and Gitea and Coolify data baselines matched, and administration remained disabled. Evidence is in `/var/lib/smolofis/dev103-stage.k7rhjI/`.
+
+## Immediate priority — production SMB on dev.103
+
+- [x] Confirm one private read/write account for `Office` and passwordless read-only `Public` for `192.168.1.0/24` and `192.168.2.0/24`. Only the Office account can publish to Public.
+- [x] Start the standalone Samba container on `192.168.1.17:445` with persistent configuration, credentials and files. Require SMB3 encryption for Office and restrict it to the owner account. The Office address allowlist includes the test PC address and the source address Samba observed for that PC. Public uses the two approved LAN subnets and a guest account with read-only access.
+- [x] Start the authenticated `Office` share on `192.168.1.17:445` in the standalone Samba container. The first account has read/write access. The Windows test PC and loopback are the initial allowed client addresses. A native SMB test confirmed file write/read after a Samba restart. A sample restored byte-for-byte from `/var/lib/smolofis/standalone-smb/backups/20261201T043905Z.tar.gz` (2026-12-01).
+- [x] Verify Public read access from a native macOS LAN client, denial of guest writes and guest access to Office, and authenticated publication to Public. Verified both subnet rules and denial outside those networks. Both shares restarted with Docker restart policy `unless-stopped` and have a checked local backup at `/var/lib/smolofis/standalone-smb/backups/20261201T045526Z.tar.gz`.
+- [x] Confirm Office access from the owner’s Windows PC using the `SMOLOFIS\office` account and a temporary password (2026-12-01).
+- [x] Replace the temporary Office password with a permanent passphrase at the owner’s request and verify fresh LAN authentication and file read/write (2026-12-01).
+- [x] Prepare the nightly SMB archive change in the working tree. The isolated check restored share files, configuration and credential state into a scratch directory and verified restart and partial backup cleanup after an archive failure.
+- [ ] Deploy the SMB archive change and confirm the off-device destination. Initial local backups and sample restores passed. Google Drive with local encryption is an option pending owner approval.
+- [ ] Keep directory enrollment, private HTTPS, and browser administration on the later rollout. Plan a separate SMB endpoint or a cutover for port 445 when introducing the domain controller and managed file member.
 
 ## M0 — Identity feasibility gate (acceptance tasks)
 
