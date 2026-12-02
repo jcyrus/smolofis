@@ -618,7 +618,7 @@ assert_setup_check_blocked() {
 }
 assert_administration_disabled() {
   local preview_path
-  for preview_path in /console /auth/login /assets/console.css /assets/console.js; do
+  for preview_path in /console /auth/login /assets/console.css /assets/console.js /api/console/service-health; do
     [[ "$(guest "$FINAL_PASSWORD" "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090${preview_path}")" == 404 ]] \
       || die "administration preview unexpectedly exposed: ${preview_path}"
   done
@@ -838,6 +838,26 @@ slot="$(booted_slot)"
 [[ "$(guest "$FINAL_PASSWORD" "date +%Z")" == "+07" ]] || die "the time zone did not survive a reboot"
 log "PASS  the time zone survives a reboot and an update"
 wait_ready "after the A/B update"
+if ! guest "$FINAL_PASSWORD" "systemctl is-enabled smolofis-runner-health.timer && systemctl is-active smolofis-runner-health.timer"; then
+  die "runner health timer is not enabled and active after boot"
+fi
+deadline=$(( SECONDS + 60 ))
+until guest "$FINAL_PASSWORD" "sudo -u smolofis-panel grep -qx running /run/smolofis-runner-health/state"; do
+  (( SECONDS < deadline )) || die "runner timer did not publish a readable running sample after boot"
+  sleep 3
+done
+log "PASS  runner health timer samples the running container after boot"
+guest "$FINAL_PASSWORD" "sudo bash -se" <<'EOF' || die "paused runner state or appliance readiness was incorrect"
+docker pause smolofis-gitea-runner >/dev/null
+trap 'docker unpause smolofis-gitea-runner >/dev/null' EXIT
+systemctl start smolofis-runner-health.service
+runuser -u smolofis-panel -- grep -qx paused /run/smolofis-runner-health/state
+# Wait beyond one core polling interval to verify readiness during the pause.
+sleep 6
+state=$(curl -fsS --max-time 5 http://127.0.0.1:8090/api/state)
+python3 -c 'import json,sys; state=json.load(sys.stdin); assert state["phase"] == "ready" and len(state["services"]) == 3' <<<"$state"
+EOF
+log "PASS  paused runner remains visible to the panel without affecting readiness"
 deadline=$(( SECONDS + 120 ))
 until [[ "$(slot_status active)" == "system-b" ]]; do
   (( SECONDS < deadline )) || die "system-b was not promoted"

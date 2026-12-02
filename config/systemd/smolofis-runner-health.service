@@ -1,0 +1,19 @@
+[Unit]
+Description=Sample the SmolOfis Gitea runner container state
+After=docker.service
+ConditionPathIsMountPoint=/var/lib/smolofis
+
+[Service]
+Type=oneshot
+RuntimeDirectory=smolofis-runner-health
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/local/lib/smolofis/sample-runner-health
+TimeoutStartSec=8
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+CapabilityBoundingSet=

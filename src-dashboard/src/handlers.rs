@@ -119,7 +119,11 @@ pub async fn dashboard(State(state): State<Arc<AppState>>) -> Response {
 /// GET /api/state — full machine-readable snapshot, polled by the frontend.
 pub async fn api_state(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let snap = state.snapshot().await;
-    Json(json!({
+    Json(state_payload(&state, &snap))
+}
+
+pub(crate) fn state_payload(state: &AppState, snap: &crate::system::Snapshot) -> serde_json::Value {
+    json!({
         "phase": snap.phase,
         "phase_label": snap.phase.label(),
         "services": snap.services,
@@ -134,7 +138,7 @@ pub async fn api_state(State(state): State<Arc<AppState>>) -> Json<serde_json::V
             "gitea_port": state.config.gitea_public_port,
             "coolify_port": state.config.coolify_public_port,
         },
-    }))
+    })
 }
 
 /// GET /healthz — liveness for external monitors.

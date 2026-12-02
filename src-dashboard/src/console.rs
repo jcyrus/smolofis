@@ -37,6 +37,10 @@ pub fn routes(enabled: bool, management_enabled: bool) -> Router<Arc<AppState>> 
             router = router.route(path, get(page));
         }
         router = router
+            .route(
+                "/api/console/service-health",
+                get(crate::service_health::office_checks),
+            )
             .route("/assets/console.css", get(css))
             .route("/assets/console.js", get(js));
     }
@@ -200,7 +204,7 @@ async fn page(
         crate::shares::Inventory::Disconnected
     };
     let template = ConsoleTemplate {
-        signed_in: auth.is_some(),
+        signed_in: admin.is_some(),
         directory_enabled,
         account_writes,
         share_writes,

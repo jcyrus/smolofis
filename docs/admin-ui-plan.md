@@ -144,6 +144,9 @@ See [prototype protocol](identity-prototype.md).
 ## M5 — Service recovery
 
 - [ ] Directory, SMB, Docker, Gitea, runner, and Coolify health with dependencies.
+  - The authenticated console includes read-only local directory unit status,
+    SMB listener reachability, and sampled runner container state with Docker
+    and Gitea dependency messages. Installed-image acceptance remains open.
 - [ ] Plain-language impact and bounded sanitized diagnostics.
 - [ ] Explicit targeted SMB/application restarts with disruption warnings.
 - [ ] Directory/Docker-wide recovery remains diagnostic-only initially.

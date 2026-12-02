@@ -171,6 +171,7 @@ def exercise(db, tls, passwords, uid):
             else:
                 raise AssertionError('Packaged preview did not become ready')
             assert request('/api/operations')[0] == 401
+            assert request('/api/console/service-health')[0] == 401
             status, _, headers = request('/auth/login')
             assert status == 200
             csrf = read_cookie(headers, 'smolofis_login').value
@@ -181,6 +182,30 @@ def exercise(db, tls, passwords, uid):
             cookie = read_cookie(headers, 'smolofis_session')
             assert cookie['secure'] and cookie['httponly']
             session = 'smolofis_session=' + cookie.value
+            status, html, _ = request('/console/services')
+            assert status == 200 and b'data-office-service="runner"' in html
+            service_health = '/api/console/service-health'
+            # The fixture pauses app containers to leave resources for Samba.
+            # Sample the paused runner while the authenticated console is up.
+            systemctl('start', 'smolofis-runner-health.service')
+            deadline = time.monotonic() + 30
+            while True:
+                status, body, headers = request(service_health)
+                assert status == 200 and headers['Cache-Control'] == 'no-store'
+                result = json.loads(body)
+                checks = {check['id']: check for check in result['checks']}
+                if checks['runner']['health'] != 'pending':
+                    break
+                assert time.monotonic() < deadline, 'Docker state missing from the console'
+                time.sleep(1)
+            assert checks['runner']['label'] == 'Inactive'
+            assert checks['directory']['label'] == 'Active'
+            assert checks['smb']['label'] == 'Listening'
+            assert {service['id'] for service in result['state']['services']} == {
+                'docker', 'gitea', 'coolify',
+            }
+            print('PASS: authenticated Service Health reports directory, SMB, and paused runner')
+
             status, html, _ = request('/console/people')
             assert status == 200
             csrf = re.search(rb'data-csrf="([a-f0-9]+)"', html).group(1).decode()

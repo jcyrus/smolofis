@@ -147,6 +147,9 @@
   };
   const healthLabels = { online: "Online", offline: "Unavailable", pending: "Starting" };
   const ids = ["docker", "gitea", "coolify"];
+  const officeChecks = document.querySelector("[data-office-checks]");
+  const officeRows = Array.from(document.querySelectorAll("[data-office-service]"));
+  let hasOfficeResults = false;
 
   function validState(state) {
     return state && Object.hasOwn(phases, state.phase)
@@ -252,6 +255,38 @@
     });
   }
 
+  function markOfficeChecksUnavailable() {
+    if (!officeChecks) return;
+    text("[data-office-check-state]", hasOfficeResults ? "Showing last results" : "Checks unavailable");
+    if (!hasOfficeResults) {
+      officeRows.forEach((row) => { row.dataset.health = "unknown"; });
+      text("[data-office-status]", "Unknown");
+      text("[data-office-detail]", "Use Check again to retry.");
+    }
+  }
+
+  function renderOfficeChecks(checks) {
+    const byId = new Map(Array.isArray(checks) ? checks.map((check) => [check?.id, check]) : []);
+    const services = officeRows.map((row) => byId.get(row.dataset.officeService));
+    if (checks?.length !== officeRows.length || services.some((service) => !service
+      || !["online", "offline", "pending", "unknown"].includes(service.health)
+      || typeof service.label !== "string" || typeof service.detail !== "string")) {
+      markOfficeChecksUnavailable();
+      return false;
+    }
+    officeRows.forEach((row, index) => {
+      const service = services[index];
+      row.dataset.health = service.health;
+      const status = row.querySelector("[data-office-status]");
+      const detail = row.querySelector("[data-office-detail]");
+      if (status.textContent !== service.label) status.textContent = service.label;
+      if (detail.textContent !== service.detail) detail.textContent = service.detail;
+    });
+    hasOfficeResults = true;
+    text("[data-office-check-state]", "");
+    return true;
+  }
+
   async function poll(manual = false) {
     clearTimeout(timer);
     if (activeRequest || document.visibilityState === "hidden") return;
@@ -260,15 +295,21 @@
     busy(true);
     const timeout = setTimeout(() => request.abort(), 8000);
     try {
-      const response = await fetch("/api/state", { cache: "no-store", credentials: "same-origin", signal: request.signal });
+      const endpoint = officeChecks ? "/api/console/service-health" : "/api/state";
+      const response = await fetch(endpoint, { cache: "no-store", credentials: "same-origin", signal: request.signal });
       if (!response.ok) throw new Error("State unavailable");
-      const state = await response.json();
+      const payload = await response.json();
+      const state = officeChecks ? payload.state : payload;
       if (!validState(state)) throw new Error("Incomplete state");
       render(state);
       document.querySelector("#connection-error").hidden = true;
-      if (manual) feedback("Service status updated.");
+      const officeUpdated = !officeChecks || renderOfficeChecks(payload.checks);
+      if (manual) {
+        feedback(officeUpdated ? "Service status updated." : "Core service status updated. Office checks were unavailable.");
+      }
     } catch {
       if (document.visibilityState !== "hidden" && !["hidden", "navigation"].includes(request.signal.reason)) {
+        markOfficeChecksUnavailable();
         document.querySelector("#connection-error").hidden = false;
         document.body.dataset.connection = "lost";
         text("[data-phase-label]", "Connection lost");
