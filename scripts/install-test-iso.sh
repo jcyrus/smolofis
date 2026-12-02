@@ -838,7 +838,9 @@ slot="$(booted_slot)"
 [[ "$(guest "$FINAL_PASSWORD" "date +%Z")" == "+07" ]] || die "the time zone did not survive a reboot"
 log "PASS  the time zone survives a reboot and an update"
 wait_ready "after the A/B update"
-guest "$FINAL_PASSWORD" "systemctl is-enabled --quiet smolofis-runner-health.timer && +  systemctl is-active --quiet smolofis-runner-health.timer" +  || die "runner health timer is not enabled and active after boot"
+if ! guest "$FINAL_PASSWORD" "systemctl is-enabled smolofis-runner-health.timer && systemctl is-active smolofis-runner-health.timer"; then
+  die "runner health timer is not enabled and active after boot"
+fi
 deadline=$(( SECONDS + 60 ))
 until guest "$FINAL_PASSWORD" "sudo -u smolofis-panel grep -qx running /run/smolofis-runner-health/state"; do
   (( SECONDS < deadline )) || die "runner timer did not publish a readable running sample after boot"
