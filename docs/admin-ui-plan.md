@@ -143,10 +143,12 @@ See [prototype protocol](identity-prototype.md).
 
 ## M5 — Service recovery
 
-- [ ] Directory, SMB, Docker, Gitea, runner, and Coolify health with dependencies.
-  - The authenticated console includes read-only local directory unit status,
-    SMB listener reachability, and sampled runner container state with Docker
-    and Gitea dependency messages. Installed-image acceptance remains open.
+- [x] Read-only local health for the directory, SMB, Docker, Gitea, runner, and
+  Coolify, including runner dependency status.
+  - [Installed BIOS and UEFI acceptance](https://github.com/jcyrus/smolofis/actions/runs/46831467370)
+    verified the authenticated console, a fresh runner status after an A/B
+    boot, and core readiness while the runner was paused. SMB status covers the
+    local listener. Client share access has separate acceptance checks.
 - [ ] Plain-language impact and bounded sanitized diagnostics.
 - [ ] Explicit targeted SMB/application restarts with disruption warnings.
 - [ ] Directory/Docker-wide recovery remains diagnostic-only initially.
