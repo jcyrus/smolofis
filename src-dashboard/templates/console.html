@@ -68,6 +68,20 @@
     <details class="service" data-service="{{ s.id }}" data-health="{{ s.health }}"><summary><span class="tool-icon"><svg class="icon" aria-hidden="true"><use href="#icon-{{ s.id }}"/></svg></span><span class="service-name"><strong>{{ s.name }}</strong><span>{{ s.role }}</span></span><span class="status" data-service-status>{{ s.label }}</span><svg class="icon disclosure" aria-hidden="true"><use href="#icon-chevron"/></svg></summary><div class="service-details"><p>{{ s.impact }}</p><dl class="service-metadata"><div><dt>Latest check</dt><dd data-service-detail>{{ s.detail }}</dd></div><div><dt>Response time</dt><dd data-service-latency>{{ s.latency }}</dd></div></dl><div class="service-actions"><button class="button secondary" type="button" disabled data-copy-service="{{ s.id }}"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg>Copy diagnostics</button>{% if let Some(url) = s.url %}<a class="button secondary" data-launch="{{ s.id }}" href="{{ url }}" target="_blank" rel="noopener noreferrer" {% if s.health != "online" %}hidden{% endif %}>Open {{ s.name }}<svg class="icon" aria-hidden="true"><use href="#icon-external"/></svg></a>{% endif %}</div><textarea class="copy-fallback" data-copy-fallback hidden readonly aria-label="Service diagnostics to copy"></textarea></div></details>
   {% endfor %}
   </div>
+  {% if signed_in %}
+  <section aria-labelledby="office-checks-title" data-office-checks>
+    <div class="section-heading service-list-heading"><h2 id="office-checks-title">Office services</h2><span data-office-check-state role="status"></span></div>
+    <div class="service-list">
+      {% for (id, name, role, icon) in [("directory", "Office directory", "Office sign-in", "people"), ("smb", "SMB", "Local file sharing", "folder"), ("runner", "Gitea runner", "Automated jobs", "gitea")] %}
+      <details class="service" data-office-service="{{ id }}" data-health="pending">
+        <summary><span class="tool-icon"><svg class="icon" aria-hidden="true"><use href="#icon-{{ icon }}"/></svg></span><span class="service-name"><strong>{{ name }}</strong><span>{{ role }}</span></span><span class="status" data-office-status>Checking</span><svg class="icon disclosure" aria-hidden="true"><use href="#icon-chevron"/></svg></summary>
+        <div class="service-details"><p data-office-detail>Waiting for the first check.</p></div>
+      </details>
+      {% endfor %}
+    </div>
+    <noscript><p class="plain-notice">Office service checks need JavaScript.</p></noscript>
+  </section>
+  {% endif %}
   {% if !operation_csrf.is_empty() %}
   <section class="section operation-panel" data-operations data-csrf="{{ operation_csrf }}" aria-labelledby="operation-heading">
     <div class="section-heading"><div><h2 id="operation-heading">Server checks</h2><p>Confirm that this server matches its saved identity. Your files and services stay as they are.</p></div><button class="button primary" type="button" disabled data-run-identity>Run identity check</button></div>

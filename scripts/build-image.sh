@@ -343,6 +343,8 @@ install -o root -g root -m 0644 "${SCRIPT_DIR}/shares/member.py" \
 install -o root -g root -m 0644 "${SCRIPT_DIR}/directory/offboarding.py" \
     "${SCRIPT_DIR}/directory/offboarding-runner.py" "${SCRIPT_DIR}/directory/gitea_browser.py" \
     "${ROOTFS}/usr/local/lib/smolofis/"
+install -o root -g root -m 0755 "${SCRIPT_DIR}/sample-runner-health.sh" \
+    "${ROOTFS}/usr/local/lib/smolofis/sample-runner-health"
 
 # systemd orchestration units.
 install -o root -g root -m 0644 \
@@ -354,6 +356,8 @@ install -o root -g root -m 0644 \
     "${REPO_ROOT}/config/systemd/smolofis-backup.service" \
     "${REPO_ROOT}/config/systemd/smolofis-backup.timer" \
     "${REPO_ROOT}/config/systemd/smolofis-panel.service" \
+    "${REPO_ROOT}/config/systemd/smolofis-runner-health.service" \
+    "${REPO_ROOT}/config/systemd/smolofis-runner-health.timer" \
     "${REPO_ROOT}/config/systemd/smolofis-infrastructure.service" \
     "${REPO_ROOT}/config/systemd/smolofis-identity.service" \
     "${REPO_ROOT}/config/systemd/smolofis-identity-save.service" \
@@ -483,6 +487,7 @@ fi
 
 systemctl --root="${ROOTFS}" enable \
     smolofis-panel.service \
+    smolofis-runner-health.timer \
     smolofis-infrastructure.service \
     smolofis-identity.service \
     smolofis-identity-save.path \

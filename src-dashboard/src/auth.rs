@@ -833,6 +833,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn office_checks_require_admin_and_leave_the_core_state_contract_intact() {
+        let server = Server::start().await;
+        let endpoint = "/api/console/service-health";
+        assert_eq!(
+            server.request(endpoint, "").await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let cookie = server.login().await;
+        let response = server.request(endpoint, &cookie).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let response: serde_json::Value =
+            serde_json::from_str(&response.text().await.unwrap()).unwrap();
+        let checks = response["checks"].as_array().unwrap();
+        assert_eq!(checks.len(), 3);
+        assert_eq!(response["state"]["services"].as_array().unwrap().len(), 3);
+        for (check, id) in checks.iter().zip(["directory", "smb", "runner"]) {
+            assert_eq!(check["id"], id);
+            assert_eq!(check.as_object().unwrap().len(), 4);
+        }
+        let state = server.request("/api/state", &cookie).await;
+        let state: serde_json::Value = serde_json::from_str(&state.text().await.unwrap()).unwrap();
+        assert_eq!(state["services"].as_array().unwrap().len(), 3);
+        assert!(state.get("office_checks").is_none());
+    }
+
+    #[tokio::test]
     async fn people_inventory_requires_auth_and_reports_distinct_results() {
         let server = Server::start().await;
         let anonymous = server.request("/console/people", "").await;

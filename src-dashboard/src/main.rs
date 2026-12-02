@@ -19,6 +19,7 @@ mod management;
 mod offboarding;
 mod offboarding_history;
 mod operations;
+mod service_health;
 mod setup;
 mod shares;
 mod system;
