@@ -854,7 +854,8 @@ systemctl start smolofis-runner-health.service
 runuser -u smolofis-panel -- grep -qx paused /run/smolofis-runner-health/state
 # Wait beyond one core polling interval to verify readiness during the pause.
 sleep 6
-curl -fsS --max-time 5 http://127.0.0.1:8090/api/state | +  python3 -c 'import json,sys; state=json.load(sys.stdin); assert state["phase"] == "ready" and len(state["services"]) == 3'
+state=$(curl -fsS --max-time 5 http://127.0.0.1:8090/api/state)
+python3 -c 'import json,sys; state=json.load(sys.stdin); assert state["phase"] == "ready" and len(state["services"]) == 3' <<<"$state"
 EOF
 log "PASS  paused runner remains visible to the panel without affecting readiness"
 deadline=$(( SECONDS + 120 ))
