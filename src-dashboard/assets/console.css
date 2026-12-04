@@ -366,6 +366,10 @@ main.auth-main { margin: 0; padding: 0; width: 100%; max-width: 400px; }
 .operation-panel .section-heading { align-items: flex-start; gap: 24px; }
 .operation-panel .section-heading p { color: var(--muted); max-width: 65ch; margin-top: 8px; }
 .operation-panel .section-heading .button { flex-shrink: 0; }
+[data-office-service] .service-actions { margin-top: 16px; }
+[data-runner-restart] { display: grid; gap: 10px; margin-bottom: 24px; }
+[data-runner-restart] p { color: var(--muted); }
+[data-runner-restart] label, [data-runner-restart] button { justify-self: start; }
 .operation-history-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 28px 0 12px; }
 .operation-history-heading h3 { font-size: 16px; }
 .operation-notice { color: var(--muted); margin: 12px 0 20px; max-width: 70ch; }

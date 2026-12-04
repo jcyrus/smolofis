@@ -65,7 +65,7 @@
   <div class="section-heading service-list-heading"><h2>Core services</h2><span data-last-check>Checking for updates…</span></div>
   <div class="service-list">
   {% for s in services %}
-    <details class="service" data-service="{{ s.id }}" data-health="{{ s.health }}"><summary><span class="tool-icon"><svg class="icon" aria-hidden="true"><use href="#icon-{{ s.id }}"/></svg></span><span class="service-name"><strong>{{ s.name }}</strong><span>{{ s.role }}</span></span><span class="status" data-service-status>{{ s.label }}</span><svg class="icon disclosure" aria-hidden="true"><use href="#icon-chevron"/></svg></summary><div class="service-details"><p>{{ s.impact }}</p><dl class="service-metadata"><div><dt>Latest check</dt><dd data-service-detail>{{ s.detail }}</dd></div><div><dt>Response time</dt><dd data-service-latency>{{ s.latency }}</dd></div></dl><div class="service-actions"><button class="button secondary" type="button" disabled data-copy-service="{{ s.id }}"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg>Copy diagnostics</button>{% if let Some(url) = s.url %}<a class="button secondary" data-launch="{{ s.id }}" href="{{ url }}" target="_blank" rel="noopener noreferrer" {% if s.health != "online" %}hidden{% endif %}>Open {{ s.name }}<svg class="icon" aria-hidden="true"><use href="#icon-external"/></svg></a>{% endif %}</div><textarea class="copy-fallback" data-copy-fallback hidden readonly aria-label="Service diagnostics to copy"></textarea></div></details>
+    <details class="service" data-service="{{ s.id }}" data-health="{{ s.health }}"><summary><span class="tool-icon"><svg class="icon" aria-hidden="true"><use href="#icon-{{ s.id }}"/></svg></span><span class="service-name"><strong>{{ s.name }}</strong><span>{{ s.role }}</span></span><span class="status" data-service-status>{{ s.label }}</span><svg class="icon disclosure" aria-hidden="true"><use href="#icon-chevron"/></svg></summary><div class="service-details"><p data-copy-impact>{{ s.impact }}</p><dl class="service-metadata"><div><dt>Latest check</dt><dd data-service-detail>{{ s.detail }}</dd></div><div><dt>Response time</dt><dd data-service-latency>{{ s.latency }}</dd></div></dl><div class="service-actions"><button class="button secondary" type="button" disabled data-copy-service="{{ s.id }}"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg>Copy diagnostics</button>{% if let Some(url) = s.url %}<a class="button secondary" data-launch="{{ s.id }}" href="{{ url }}" target="_blank" rel="noopener noreferrer" {% if s.health != "online" %}hidden{% endif %}>Open {{ s.name }}<svg class="icon" aria-hidden="true"><use href="#icon-external"/></svg></a>{% endif %}</div><textarea class="copy-fallback" data-copy-fallback hidden readonly aria-label="Service diagnostics to copy"></textarea></div></details>
   {% endfor %}
   </div>
   {% if signed_in %}
@@ -75,7 +75,11 @@
       {% for (id, name, role, icon) in [("directory", "Office directory", "Office sign-in", "people"), ("smb", "SMB", "Local file sharing", "folder"), ("runner", "Gitea runner", "Automated jobs", "gitea")] %}
       <details class="service" data-office-service="{{ id }}" data-health="pending">
         <summary><span class="tool-icon"><svg class="icon" aria-hidden="true"><use href="#icon-{{ icon }}"/></svg></span><span class="service-name"><strong>{{ name }}</strong><span>{{ role }}</span></span><span class="status" data-office-status>Checking</span><svg class="icon disclosure" aria-hidden="true"><use href="#icon-chevron"/></svg></summary>
-        <div class="service-details"><p data-office-detail>Waiting for the first check.</p></div>
+        <div class="service-details">
+          <p data-office-detail>Waiting for the first check.</p>
+          <div class="service-actions"><button class="button secondary" type="button" disabled data-copy-service="{{ id }}"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg>Copy diagnostics</button></div>
+          <textarea class="copy-fallback" data-copy-fallback hidden readonly aria-label="Service diagnostics to copy"></textarea>
+        </div>
       </details>
       {% endfor %}
     </div>
@@ -84,14 +88,22 @@
   {% endif %}
   {% if !operation_csrf.is_empty() %}
   <section class="section operation-panel" data-operations data-csrf="{{ operation_csrf }}" aria-labelledby="operation-heading">
-    <div class="section-heading"><div><h2 id="operation-heading">Server checks</h2><p>Confirm that this server matches its saved identity. Your files and services stay as they are.</p></div><button class="button primary" type="button" disabled data-run-identity>Run identity check</button></div>
+    <div class="section-heading"><div><h2 id="operation-heading">{% if runner_restart %}Server operations{% else %}Server checks{% endif %}</h2><p>Run an identity check to confirm that this server matches its saved identity.</p></div><button class="button primary" type="button" disabled data-run-identity>Run identity check</button></div>
+    {% if runner_restart %}
+    <form data-runner-restart>
+      <h3>Restart Gitea runner</h3>
+      <p>Restarting the runner may interrupt active jobs. Check Gitea Actions before continuing.</p>
+      <label><input type="checkbox" required name="confirm"> I’m ready to restart the runner.</label>
+      <button class="button secondary" type="submit" disabled>Restart runner</button>
+    </form>
+    {% endif %}
     <div class="operation-history-heading"><h3>Recent operations</h3><button class="button secondary" type="button" disabled data-refresh-operations>Refresh history</button></div>
     <p class="operation-notice" data-operation-notice role="status" aria-live="polite">Loading operation history…</p>
     <div class="operation-history" data-operation-history></div>
     <noscript><p class="plain-notice">Server checks and operation history need JavaScript.</p></noscript>
   </section>
   {% endif %}
-  <p class="support-note"><svg class="icon" aria-hidden="true"><use href="#icon-info"/></svg>Service restart controls are not available in this preview.</p>
+
 
   {% else if page == "shares" %}
   {% match shares %}

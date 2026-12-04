@@ -112,7 +112,12 @@ fn directory_state(properties: &str, success: bool) -> Check {
             "Not enabled",
             "The local directory service is disabled and inactive.",
         ),
-        (Some("loaded"), Some("inactive" | "failed" | "deactivating"), _) if success => (
+        (Some("loaded"), Some("failed"), _) if success => (
+            "offline",
+            "Failed",
+            "Office sign-in may be affected. Ask your server administrator to check why the directory stopped.",
+        ),
+        (Some("loaded"), Some("inactive" | "deactivating"), _) if success => (
             "offline",
             "Inactive",
             "The local directory service is inactive or failed. Office sign-in may be affected.",
@@ -135,7 +140,8 @@ async fn smb_check(address: std::net::SocketAddr) -> Check {
     let (health, label, detail) = match tokio::time::timeout(TIMEOUT, tokio::net::TcpStream::connect(address)).await {
         Ok(Ok(_)) => ("online", "Listening", "The local SMB port accepts connections. Test a shared folder from a client to verify access."),
         Ok(Err(err)) if err.kind() == ErrorKind::ConnectionRefused => ("unknown", "No local listener", "The local SMB port refused the connection. SMB may be disabled or hosted on another address or server."),
-        _ => ("unknown", "Check unavailable", "The server could not verify the local SMB listener."),
+        Err(_) => ("unknown", "Check timed out", "The local listener did not answer in time. Try the share from a client to check whether file access is affected."),
+        Ok(Err(_)) => ("unknown", "Check unavailable", "The server could not test the local SMB listener. Try the share from a client."),
     };
     Check {
         id: "smb",
@@ -186,7 +192,8 @@ fn runner_state(
         (_, Some("running\n"), Some(ServiceHealth::Offline)) => ("offline", "Gitea unavailable", "The runner container is running. Gitea is unavailable, so the runner may be unable to receive jobs."),
         (_, Some("running\n"), _) => ("online", "Running", "The runner container is running. Check Gitea Actions to verify job execution."),
         (_, Some("absent\n"), _) => ("unknown", "Not installed", "Docker reports no container for the bundled Gitea runner."),
-        (_, Some("created\n" | "exited\n" | "dead\n" | "paused\n" | "removing\n"), _) => ("offline", "Inactive", "The runner container cannot execute jobs in its current state."),
+        (_, Some("paused\n"), _) => ("offline", "Inactive", "The runner is paused and cannot run jobs. Check whether maintenance is still in progress."),
+        (_, Some("created\n" | "exited\n" | "dead\n" | "removing\n"), _) => ("offline", "Inactive", "The runner cannot run jobs. Check Gitea Actions for queued jobs and ask your server administrator to inspect the runner."),
         (_, Some("restarting\n"), _) => ("pending", "Restarting", "Docker reports that the runner container is restarting."),
         _ => ("unknown", "Check unavailable", "The server has no recent runner status from Docker."),
     };

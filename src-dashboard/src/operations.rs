@@ -12,6 +12,8 @@ use std::{
 
 const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_OPERATIONS: usize = 256;
+const LEGACY_JOURNAL: &str = "journal.json";
+const RUNNER_JOURNAL: &str = "runner-restarts.json";
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -27,6 +29,7 @@ enum Phase {
 #[serde(rename_all = "snake_case")]
 enum Kind {
     MachineIdentityCheck,
+    RunnerRestart,
     DirectoryAccountCreate,
     DirectoryAccountReset,
     DirectoryAccountDisable,
@@ -54,6 +57,9 @@ enum Outcome {
     ShareApplied,
     ShareStale,
     ShareRefused,
+    RunnerRestarted,
+    RunnerUnavailable,
+    RunnerMaintenanceBusy,
     Interrupted,
 }
 
@@ -139,6 +145,11 @@ impl Operation {
         anyhow::ensure!(
             match self.kind {
                 Kind::MachineIdentityCheck => self.target.is_none() && self.target_guid.is_none(),
+                Kind::RunnerRestart => {
+                    self.actor_guid.is_some()
+                        && self.target_guid.is_none()
+                        && self.target.as_deref() == Some("runner")
+                }
                 Kind::SharedFolderCreate | Kind::SharedFolderAccess | Kind::SharedFolderUnshare =>
                     self.actor_guid.is_some()
                         && self.target_guid.is_none()
@@ -180,6 +191,16 @@ impl Operation {
                         Kind::MachineIdentityCheck,
                         Phase::Failed,
                         Some(Outcome::IdentityUnavailable | Outcome::IdentityMismatch)
+                    )
+                    | (
+                        Kind::RunnerRestart,
+                        Phase::Succeeded,
+                        Some(Outcome::RunnerRestarted)
+                    )
+                    | (
+                        Kind::RunnerRestart,
+                        Phase::Failed,
+                        Some(Outcome::RunnerUnavailable | Outcome::RunnerMaintenanceBusy)
                     )
                     | (
                         Kind::DirectoryAccountCreate,
@@ -273,7 +294,7 @@ impl Journal {
         anyhow::ensure!(
             self.version == 1
                 && valid_id(&self.machine_id_digest)
-                && self.operations.len() <= MAX_OPERATIONS,
+                && self.operations.len() <= MAX_OPERATIONS * 2,
             "unsupported or oversized operation journal"
         );
         let mut ids = std::collections::HashSet::new();
@@ -384,7 +405,42 @@ impl Store {
         );
         lock.try_lock()
             .map_err(|_| anyhow::anyhow!("another operation or recovery is active"))?;
-        let path = base.join("journal.json");
+        let mut journal = Self::read_journal(base, LEGACY_JOURNAL, uid)?;
+        anyhow::ensure!(
+            journal
+                .operations
+                .iter()
+                .all(|operation| operation.kind != Kind::RunnerRestart),
+            "runner restart in the legacy journal"
+        );
+        match Self::read_journal(base, RUNNER_JOURNAL, uid) {
+            Ok(runner) => {
+                anyhow::ensure!(
+                    runner.machine_id_digest == journal.machine_id_digest
+                        && runner
+                            .operations
+                            .iter()
+                            .all(|operation| operation.kind == Kind::RunnerRestart),
+                    "invalid runner journal scope"
+                );
+                journal.operations.extend(runner.operations);
+                journal.validate()?;
+            }
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+        Ok(Self {
+            base: base.to_owned(),
+            _lock: lock,
+            journal,
+        })
+    }
+
+    fn read_journal(base: &Path, name: &str, uid: u32) -> Result<Journal> {
+        let path = base.join(name);
         let metadata = protected_file(&path, uid)?;
         anyhow::ensure!(
             metadata.len() <= MAX_BYTES,
@@ -405,22 +461,62 @@ impl Store {
         let journal: Journal =
             serde_json::from_slice(&bytes).context("invalid operation journal")?;
         journal.validate()?;
-        Ok(Self {
-            base: base.to_owned(),
-            _lock: lock,
-            journal,
-        })
+        anyhow::ensure!(
+            journal.operations.len() <= MAX_OPERATIONS,
+            "operation journal exceeds capacity"
+        );
+        Ok(journal)
     }
 
-    fn save(&self) -> Result<()> {
+    fn save(&self, runner: bool) -> Result<()> {
         self.journal.validate()?;
-        let bytes = serde_json::to_vec_pretty(&self.journal)?;
+        // Older slots read only journal.json and cannot deserialize restart records.
+        let journal = Journal {
+            version: self.journal.version,
+            machine_id_digest: self.journal.machine_id_digest.clone(),
+            operations: self
+                .journal
+                .operations
+                .iter()
+                .filter(|operation| (operation.kind == Kind::RunnerRestart) == runner)
+                .cloned()
+                .collect(),
+        };
+        let bytes = serde_json::to_vec_pretty(&journal)?;
         anyhow::ensure!(
             bytes.len() as u64 <= MAX_BYTES,
             "operation journal exceeds capacity"
         );
-        write_protected_file(&self.base, "journal.json", &bytes)
-            .context("journal commit uncertain; inspect operation status before retrying")
+        write_protected_file(
+            &self.base,
+            if runner {
+                RUNNER_JOURNAL
+            } else {
+                LEGACY_JOURNAL
+            },
+            &bytes,
+        )
+        .context("journal commit uncertain; inspect operation status before retrying")
+    }
+
+    fn ordered_journal(mut self) -> Journal {
+        let (runner, legacy): (Vec<_>, Vec<_>) = self
+            .journal
+            .operations
+            .into_iter()
+            .partition(|operation| operation.kind == Kind::RunnerRestart);
+        let mut runner = runner.into_iter().peekable();
+        self.journal.operations = Vec::with_capacity(legacy.len() + runner.len());
+        for operation in legacy {
+            while runner.peek().is_some_and(|next| {
+                next.transitions[0].timestamp_ms <= operation.transitions[0].timestamp_ms
+            }) {
+                self.journal.operations.extend(runner.next());
+            }
+            self.journal.operations.push(operation);
+        }
+        self.journal.operations.extend(runner);
+        self.journal
     }
 
     #[cfg(test)]
@@ -440,7 +536,13 @@ impl Store {
             anyhow::ensure!(valid_guid(guid) && uid != 0, "invalid directory actor");
         }
         anyhow::ensure!(
-            self.journal.operations.len() < MAX_OPERATIONS,
+            self.journal
+                .operations
+                .iter()
+                .filter(|operation| (operation.kind == Kind::RunnerRestart)
+                    == (kind == Kind::RunnerRestart))
+                .count()
+                < MAX_OPERATIONS,
             "operation journal capacity reached"
         );
         anyhow::ensure!(
@@ -467,7 +569,8 @@ impl Store {
             }],
             outcome: None,
         });
-        self.save().with_context(|| format!("Operation {id}"))?;
+        self.save(kind == Kind::RunnerRestart)
+            .with_context(|| format!("Operation {id}"))?;
         Ok(id)
     }
 
@@ -479,19 +582,30 @@ impl Store {
             .find(|operation| operation.id.eq_ignore_ascii_case(id))
             .context("unknown operation ID")?;
         operation.transition(phase, outcome)?;
-        self.save().with_context(|| format!("Operation {id}"))
+        let runner = operation.kind == Kind::RunnerRestart;
+        self.save(runner).with_context(|| format!("Operation {id}"))
     }
 
     fn recover(&mut self) -> Result<usize> {
         let mut recovered = 0;
+        let mut legacy_changed = false;
+        let mut runner_changed = false;
         for operation in &mut self.journal.operations {
             if matches!(operation.phase(), Phase::Queued | Phase::Running) {
                 operation.transition(Phase::Unknown, Some(Outcome::Interrupted))?;
                 recovered += 1;
+                if operation.kind == Kind::RunnerRestart {
+                    runner_changed = true;
+                } else {
+                    legacy_changed = true;
+                }
             }
         }
-        if recovered != 0 {
-            self.save()?;
+        if legacy_changed {
+            self.save(false)?;
+        }
+        if runner_changed {
+            self.save(true)?;
         }
         Ok(recovered)
     }
@@ -529,7 +643,7 @@ fn initialize(base: &Path) -> Result<()> {
     );
     lock.try_lock()
         .map_err(|_| anyhow::anyhow!("operation journal busy"))?;
-    let path = base.join("journal.json");
+    let path = base.join(LEGACY_JOURNAL);
     match OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -722,6 +836,85 @@ pub(crate) fn worker_ready(base: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn worker_restart_runner(
+    base: &Path,
+    actor: &str,
+    uid: u32,
+) -> Result<serde_json::Value> {
+    crate::enrollment::require_root()?;
+    let mut store = Store::open(base)?;
+    let id = store.enqueue_as(
+        Some((actor, uid)),
+        Kind::RunnerRestart,
+        Some("runner"),
+        None,
+        None,
+    )?;
+    store.advance(&id, Phase::Running, None)?;
+    let outcome = restart_runner(
+        Path::new("/run/smolofis-gitea-maintenance.lock"),
+        runner_command,
+    );
+    let phase = match outcome {
+        Outcome::RunnerRestarted => Phase::Succeeded,
+        Outcome::Interrupted => Phase::Unknown,
+        _ => Phase::Failed,
+    };
+    store.advance(&id, phase, Some(outcome))?;
+    Ok(serde_json::to_value(
+        store
+            .journal
+            .operations
+            .last()
+            .context("operation missing")?,
+    )?)
+}
+
+fn restart_runner(
+    lock_path: &Path,
+    mut command: impl FnMut(&[&str]) -> Option<Vec<u8>>,
+) -> Outcome {
+    // Hold the same lock as backups, restore and infrastructure start/stop.
+    // Never create a second lock if the infrastructure has not initialized it.
+    let Ok(lock) = File::open(lock_path) else {
+        return Outcome::RunnerUnavailable;
+    };
+    if lock.try_lock().is_err() {
+        return Outcome::RunnerMaintenanceBusy;
+    }
+    const STATE: &[&str] = &["container", "inspect", "--format", "{{.State.Status}}"];
+    match command(STATE).as_deref() {
+        Some(b"running\n" | b"exited\n" | b"created\n") => (),
+        _ => return Outcome::RunnerUnavailable,
+    }
+    if command(&["container", "restart", "--timeout", "8"]).is_none() {
+        return Outcome::Interrupted;
+    }
+    match command(STATE).as_deref() {
+        Some(b"running\n") => Outcome::RunnerRestarted,
+        _ => Outcome::Interrupted,
+    }
+}
+
+fn runner_command(args: &[&str]) -> Option<Vec<u8>> {
+    let output = std::process::Command::new("/usr/bin/timeout")
+        .args([
+            "--kill-after=1s",
+            "11s",
+            "/usr/bin/docker",
+            "--host",
+            "unix:///var/run/docker.sock",
+        ])
+        .args(args)
+        .arg("smolofis-gitea-runner")
+        .env_clear()
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    output.status.success().then_some(output.stdout)
+}
+
 pub(crate) fn worker_run(
     base: &Path,
     guid: &str,
@@ -752,7 +945,7 @@ pub(crate) fn worker_read(base: &Path, id: Option<&str>) -> Result<serde_json::V
                 .find(|operation| operation.id.eq_ignore_ascii_case(id));
             Ok(serde_json::to_value(operation)?)
         }
-        None => Ok(serde_json::to_value(store.journal)?),
+        None => Ok(serde_json::to_value(store.ordered_journal())?),
     }
 }
 
@@ -907,7 +1100,7 @@ pub fn command(args: &[String]) -> Result<()> {
         }
         [action, base] if action == "--operation-list" => {
             let store = Store::open(Path::new(base))?;
-            println!("{}", serde_json::to_string_pretty(&store.journal)?);
+            println!("{}", serde_json::to_string_pretty(&store.ordered_journal())?);
         }
         [action, base, id] if action == "--operation-status" => {
             anyhow::ensure!(valid_id(id), "operation ID requires 64 hex characters");
@@ -927,6 +1120,146 @@ pub fn command(args: &[String]) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn runner_restart_checks_maintenance_and_requires_a_running_result() {
+        let (fixture, _) = fixture();
+        let path = fixture.0.join("journal.lock");
+        let held = File::open(&path).unwrap();
+        held.try_lock().unwrap();
+        assert_eq!(
+            restart_runner(&path, |_| panic!("runner command during maintenance")),
+            Outcome::RunnerMaintenanceBusy
+        );
+        drop(held);
+        for (final_status, expected) in [
+            (b"running\n".as_slice(), Outcome::RunnerRestarted),
+            (b"exited\n".as_slice(), Outcome::Interrupted),
+        ] {
+            let mut calls = Vec::new();
+            assert_eq!(
+                restart_runner(&path, |args| {
+                    calls.push(args[1].to_owned());
+                    Some(match calls.len() {
+                        1 => b"running\n".to_vec(),
+                        2 => Vec::new(),
+                        3 => final_status.to_vec(),
+                        _ => panic!("unexpected runner command"),
+                    })
+                }),
+                expected
+            );
+            assert_eq!(calls, ["inspect", "restart", "inspect"]);
+        }
+    }
+
+    #[test]
+    fn runner_restart_journal_accepts_only_a_fixed_target_and_typed_outcome() {
+        let (fixture, uid) = fixture();
+        let mut store = Store::open_checked(&fixture.0, uid).unwrap();
+        let actor = "ab".repeat(16);
+        assert!(store
+            .enqueue_as(
+                Some((&actor, 65534)),
+                Kind::RunnerRestart,
+                Some("other"),
+                None,
+                None
+            )
+            .is_err());
+        // A refused write rolls back on reopen. The on-disk journal remains valid.
+        drop(store);
+        let mut store = Store::open_checked(&fixture.0, uid).unwrap();
+        let id = store
+            .enqueue_as(
+                Some((&actor, 65534)),
+                Kind::RunnerRestart,
+                Some("runner"),
+                None,
+                None,
+            )
+            .unwrap();
+        store.advance(&id, Phase::Running, None).unwrap();
+        assert!(store
+            .advance(&id, Phase::Succeeded, Some(Outcome::IdentityVerified))
+            .is_err());
+        store
+            .advance(&id, Phase::Succeeded, Some(Outcome::RunnerRestarted))
+            .unwrap();
+        assert_eq!(
+            store
+                .journal
+                .operations
+                .last()
+                .unwrap()
+                .actor_guid
+                .as_deref(),
+            Some(actor.as_str())
+        );
+    }
+
+    #[test]
+    fn restart_records_survive_legacy_writes_and_recover_without_replay() {
+        let (fixture, uid) = fixture();
+        let legacy_path = fixture.0.join(LEGACY_JOURNAL);
+        let runner_path = fixture.0.join(RUNNER_JOURNAL);
+        let legacy = fs::read(&legacy_path).unwrap();
+        let mut store = Store::open_checked(&fixture.0, uid).unwrap();
+        let id = store
+            .enqueue_as(
+                Some((&"ab".repeat(16), 65534)),
+                Kind::RunnerRestart,
+                Some("runner"),
+                None,
+                None,
+            )
+            .unwrap();
+        store.advance(&id, Phase::Running, None).unwrap();
+        drop(store);
+        assert_eq!(fs::read(&legacy_path).unwrap(), legacy);
+        let running = fs::read(&runner_path).unwrap();
+
+        // An older slot replaces only the legacy file and leaves the restart
+        // history in place. Its next operation is readable on returning.
+        let mut legacy: Journal = serde_json::from_slice(&legacy).unwrap();
+        legacy.operations.push(Operation {
+            id: "cd".repeat(32),
+            kind: Kind::MachineIdentityCheck,
+            actor_uid: 0,
+            actor_guid: None,
+            requester_uid: None,
+            target: None,
+            target_guid: None,
+            group: None,
+            transitions: vec![Transition {
+                phase: Phase::Queued,
+                timestamp_ms: timestamp().unwrap(),
+            }],
+            outcome: None,
+        });
+        write_protected_file(
+            &fixture.0,
+            LEGACY_JOURNAL,
+            &serde_json::to_vec(&legacy).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&runner_path).unwrap(), running);
+
+        let mut store = Store::open_checked(&fixture.0, uid).unwrap();
+        assert_eq!(store.recover().unwrap(), 2);
+        assert_eq!(store.recover().unwrap(), 0);
+        let combined = store.ordered_journal();
+        assert_eq!(combined.operations.len(), 2);
+        assert!(combined
+            .operations
+            .iter()
+            .all(|operation| operation.outcome == Some(Outcome::Interrupted)));
+        let legacy: Journal = serde_json::from_slice(&fs::read(legacy_path).unwrap()).unwrap();
+        let runner: Journal = serde_json::from_slice(&fs::read(runner_path).unwrap()).unwrap();
+        assert_eq!((legacy.operations.len(), runner.operations.len()), (1, 1));
+        assert_eq!(legacy.operations[0].kind, Kind::MachineIdentityCheck);
+        assert_eq!(runner.operations[0].id, id);
+    }
 
     #[test]
     fn journal_records_account_target_and_typed_outcome() {
@@ -1210,12 +1543,12 @@ mod tests {
                 operation
             })
             .collect();
-        store.save().unwrap();
+        store.save(false).unwrap();
         let bytes = fs::read(&path).unwrap();
         assert!(store.enqueue().is_err());
         assert_eq!(fs::read(&path).unwrap(), bytes);
         store.journal.operations[1].id = store.journal.operations[0].id.clone();
-        assert!(store.save().is_err());
+        assert!(store.save(false).is_err());
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 }
