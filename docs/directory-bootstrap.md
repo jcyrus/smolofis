@@ -36,6 +36,12 @@ public DNS forwarder. Plans reject ambiguous/unknown fields, invalid names,
 mDNS suffixes, public/loopback DC addresses and invalid/self-referential
 forwarders. No default plan is copied into production.
 
+Set the optional `bind_loopback` field to `false` before provisioning when a
+standalone file service already owns loopback port 445. In this mode, Samba AD
+binds only to the dedicated directory address. Plans that omit the field still
+bind loopback. An existing plan is tied to its provisioned directory state, so
+changing the field on a prepared appliance requires a migration.
+
 Data stays under `/var/lib/smolofis/directory`, mode 0700. The controller's
 configuration and databases are created beneath `domain/`; target paths are
 stable rather than renamed after provision. The break-glass Administrator

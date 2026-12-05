@@ -40,8 +40,10 @@ def require(condition, message):
 
 
 def validate_plan(plan):
-    require(isinstance(plan, dict) and set(plan) == {'version', 'dns_domain', 'short_domain', 'hostname', 'address', 'forwarder'}, 'Plan fields must be explicit')
+    required = {'version', 'dns_domain', 'short_domain', 'hostname', 'address', 'forwarder'}
+    require(isinstance(plan, dict) and required <= set(plan) <= required | {'bind_loopback'}, 'Plan fields must be explicit')
     require(type(plan['version']) is int and plan['version'] == 1, 'Unsupported plan version')
+    require(type(plan.get('bind_loopback', True)) is bool, 'bind_loopback must be a boolean')
     domain, short, host = plan['dns_domain'], plan['short_domain'], plan['hostname']
     require(isinstance(domain, str) and 1 < len(domain) <= 253 and domain == domain.lower(), 'Invalid DNS domain')
     label = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
@@ -57,6 +59,10 @@ def validate_plan(plan):
         ip = ipaddress.IPv4Address(forwarder)
         require(not ip.is_unspecified and not ip.is_multicast and not ip.is_loopback and not ip.is_link_local and ip != address, 'Invalid or self-referential DNS forwarder')
     return dict(plan)
+
+def directory_interfaces(plan):
+    address = plan['address'] + '/32'
+    return ['lo', address] if plan.get('bind_loopback', True) else [address]
 
 
 def unique_object(pairs):
@@ -181,7 +187,7 @@ def provision_domain(plan, password, api):
     logger.addHandler(logging.StreamHandler(sys.stderr))
     logger.setLevel(logging.INFO)
     lp = LoadParm()
-    lp.set('interfaces', 'lo ' + plan['address'] + '/32')
+    lp.set('interfaces', ' '.join(directory_interfaces(plan)))
     lp.set('bind interfaces only', 'yes')
     lp.set('old password allowed period', '0')
     result = provision(logger, system_session(), targetdir=str(BASE / 'domain'),
@@ -191,7 +197,7 @@ def provision_domain(plan, password, api):
                        dns_backend='SAMBA_INTERNAL', dns_forwarder=plan['forwarder'],
                        use_rfc2307=True, skip_sysvolacl=False, lp=lp)
     require(result.lp.get('bind interfaces only') and result.lp.get('old password allowed period') == 0, 'Unsafe provisioned service policy')
-    require(set(result.lp.get('interfaces')) == {'lo', plan['address'] + '/32'}, 'Unexpected directory interfaces')
+    require(set(result.lp.get('interfaces')) == set(directory_interfaces(plan)), 'Unexpected directory interfaces')
     entries = result.samdb.search(base=result.samdb.domain_dn(), scope=ldb.SCOPE_BASE, attrs=['objectGUID'])
     require(len(entries) == 1, 'Provisioned domain identity missing')
     return {'domain_sid': str(result.samdb.get_domain_sid()),
@@ -281,14 +287,14 @@ def check_runtime(plan):
     settings = LoadParm()
     settings.load(str(config))
     require(settings.get('bind interfaces only')
-            and set(settings.get('interfaces')) == {'lo', plan['address'] + '/32'}
+            and set(settings.get('interfaces')) == set(directory_interfaces(plan))
             and settings.get('server role') == 'active directory domain controller',
             'Directory configuration differs from the prepared service policy')
 
     addresses = subprocess.run(['/usr/sbin/ip', '-j', '-4', 'addr', 'show', 'up', 'scope', 'global'],
                                capture_output=True, check=True, timeout=5)
     matches = [address for interface in json.loads(addresses.stdout) for address in interface['addr_info']
-               if address['local'] == plan['address']]
+               if address.get('local') == plan['address']]
     require(len(matches) == 1, 'The planned directory address must be assigned to one active interface')
 
     trusted(TLS, directory=True, private=True)
