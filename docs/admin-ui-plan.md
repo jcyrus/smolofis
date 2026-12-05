@@ -149,8 +149,18 @@ See [prototype protocol](identity-prototype.md).
     verified the authenticated console, a fresh runner status after an A/B
     boot, and core readiness while the runner was paused. SMB status covers the
     local listener. Client share access has separate acceptance checks.
-- [ ] Plain-language impact and bounded sanitized diagnostics.
+- [x] Plain-language impact and bounded sanitized diagnostics. The copy action
+  includes the service, its status, and fixed guidance. It omits device
+  addresses, hostnames, raw probe messages and exact check times.
 - [ ] Explicit targeted SMB/application restarts with disruption warnings.
+  - A lab-only Gitea runner restart requires administrator confirmation and
+    shares the backup and infrastructure maintenance lock. The operation
+    journal records the actor and the result of checking the container after
+    restart. Restart records use a separate journal file under the same lock,
+    so earlier slots can still read the original journal. The released dev.111
+    panel read and wrote the original journal in isolated Linux while the
+    restart records stayed intact. The installed-image fixture checks the
+    retained pre-upgrade panel against the shared journal.
 - [ ] Directory/Docker-wide recovery remains diagnostic-only initially.
 - [ ] Concurrency control, durable operation results, audit trail, and post-action checks.
 

@@ -211,6 +211,26 @@ def exercise(db, tls, passwords, uid):
             csrf = re.search(rb'data-csrf="([a-f0-9]+)"', html).group(1).decode()
             actor = guid(entry(db, OWNER))
 
+            restart = '/api/operations/runner-restart'
+            status, _, _ = request(restart, account={'csrf': csrf, 'confirm': False})
+            assert status == 400
+            assert request(restart, account={'csrf': 'invalid', 'confirm': True})[0] == 403
+            runner = 'smolofis-gitea-runner'
+            assert change_pause('unpause', runner)
+            try:
+                started = run('docker', 'inspect', '--format', '{{.State.StartedAt}}', runner)
+                status, body, _ = request(restart, account={'csrf': csrf, 'confirm': True})
+                assert status == 201
+                restarted = json.loads(body)
+                assert restarted['target'] == 'runner' and restarted['actor_guid'] == actor
+                assert restarted['kind'] == 'runner_restart'
+                assert restarted['outcome'] == 'runner_restarted', restarted['outcome']
+                assert restarted['transitions'][-1]['phase'] == 'succeeded'
+                assert run('docker', 'inspect', '--format', '{{.State.StartedAt}}', runner) != started
+            finally:
+                change_pause('pause', runner)
+            print('PASS: confirmed runner restart records the operator and verifies the restarted container')
+
             def change(action, payload, outcome):
                 status, body, _ = request('/api/operations/' + action,
                                           account={'csrf': csrf, 'account': payload})
@@ -231,7 +251,7 @@ def exercise(db, tls, passwords, uid):
             create = {'username': TARGET, 'password': passwords[TARGET]}
             assert request('/api/operations/account-create', account={'csrf': csrf, 'account': create},
                            origin='https://other.invalid')[0] == 403
-            completed = [change('account-create', create, 'account_created')]
+            completed = [restarted, change('account-create', create, 'account_created')]
             target = {'username': TARGET, 'guid': guid(entry(db, TARGET))}
             group = {'guid': guid(entry(db, OFFICE_GROUP)), 'name': OFFICE_GROUP}
             status, html, _ = request('/console/people')
@@ -333,6 +353,9 @@ def prepare(tls):
                 if source.is_file():
                     (overrides / source.name).write_text(
                         source.read_text().replace('/var/lib/smolofis/operations', str(JOURNAL)))
+            (overrides / 'runner-restart-lab.conf').write_text(
+                '[Service]\nEnvironment=SMOLOFIS_RUNNER_RESTART=true\n'
+            )
         systemctl('daemon-reload')
         start_attempted = True
         systemctl('start', *UNITS)
@@ -351,7 +374,9 @@ def prepare(tls):
 
     journal_file = JOURNAL / 'journal.json'
     journal = json.loads(journal_file.read_text())
-    assert journal['operations'] == completed
+    assert journal['operations'] == [operation for operation in completed if operation['kind'] != 'runner_restart']
+    runner_journal = json.loads((JOURNAL / 'runner-restarts.json').read_text())
+    assert runner_journal['operations'] == [operation for operation in completed if operation['kind'] == 'runner_restart']
     interrupted = dict(added, id=secrets.token_hex(32), outcome=None, transitions=added['transitions'][:2])
     journal['operations'].append(interrupted)
     with journal_file.open('w') as stream:
@@ -377,6 +402,13 @@ def verify(recover):
     assert dict(job, outcome=None, transitions=job['transitions'][:-1]) == interrupted
     assert not member(samdb()), 'Recovery replayed a directory write'
     assert json.loads(run(PANEL, '--operation-recover', str(JOURNAL)))['recovered'] == 0
+    older_panel = WORK / 'panel-before-upgrade'
+    if older_panel.is_file():
+        previous = json.loads(run(str(older_panel), '--operation-list', str(JOURNAL)))['operations']
+        assert [item for item in previous if item['kind'] != 'runner_restart'] == [
+            item for item in after if item['kind'] != 'runner_restart'
+        ]
+        print('PASS: the pre-upgrade panel still reads the shared operation journal')
     print('PASS: People results preserved and interrupted membership recovered without replay')
 
 

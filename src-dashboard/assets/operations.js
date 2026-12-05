@@ -4,6 +4,7 @@
   const panel = document.querySelector("[data-operations]");
   if (!panel) return;
   const run = panel.querySelector("[data-run-identity]");
+  const restart = panel.querySelector("[data-runner-restart]");
   const refresh = panel.querySelector("[data-refresh-operations]");
   const notice = panel.querySelector("[data-operation-notice]");
   const history = panel.querySelector("[data-operation-history]");
@@ -23,6 +24,9 @@
     share_applied: "The file server applied the folder change.",
     share_stale: "The folder settings changed before this request. Refresh the inventory.",
     share_refused: "The file server refused the folder change.",
+    runner_restarted: "The runner restarted and its container is running. Check Gitea Actions to verify it can pick up jobs.",
+    runner_unavailable: "The runner could not be checked or is in a state that needs manual inspection.",
+    runner_maintenance_busy: "A backup or other maintenance is in progress. Check its status before trying again.",
     interrupted: "The result is unknown. Inspect the affected service before submitting the operation again.",
   };
   let savedOperations = [];
@@ -32,6 +36,7 @@
   let blocked = false;
   function controls() {
     run.disabled = busy || uncertain || !loaded || blocked;
+    if (restart) restart.querySelector("button").disabled = run.disabled;
     refresh.disabled = busy;
     panel.setAttribute("aria-busy", String(busy));
   }
@@ -50,6 +55,7 @@
     shared_folder_create: "Create shared folder",
     shared_folder_access: "Change folder access",
     shared_folder_unshare: "Unshare folder",
+    runner_restart: "Restart Gitea runner",
   };
   const groupKinds = ["directory_group_add", "directory_group_remove"];
 
@@ -72,7 +78,7 @@
       const summary = element("summary");
       const heading = element("span", undefined, "operation-summary");
       const label = operationLabels[operation.kind];
-      heading.append(element("strong", label ? `${label} · ${operation.target}` : "Machine identity check"));
+      heading.append(element("strong", operation.kind === "runner_restart" ? label : label ? `${label} · ${operation.target}` : "Machine identity check"));
       const time = element("time", new Date(last.timestamp_ms).toLocaleString());
       time.dateTime = new Date(last.timestamp_ms).toISOString();
       heading.append(time);
@@ -115,29 +121,45 @@
     busy = true; controls();
     try {
       const data = await request("/api/operations");
-      if (!Array.isArray(data.operations) || data.operations.length > 256 || !data.operations.every(valid)) throw new Error("Operation history could not be read. Ask your server administrator to inspect it.");
+      if (!Array.isArray(data.operations) || data.operations.length > 512 || !data.operations.every(valid)) throw new Error("Operation history could not be read. Ask your server administrator to inspect it.");
       render(data.operations);
-      notice.textContent = uncertain ? "History refreshed. Inspect the latest result before reloading this page to run another check. The previous request was not retried."
-        : blocked ? "A check is unfinished. Refresh history to inspect its status; interrupted checks require local administrator recovery."
+      notice.textContent = uncertain ? "History refreshed. Inspect the latest result before reloading this page to submit another operation."
+        : blocked ? "An operation is unfinished. Refresh history to see its status. A local administrator can recover interrupted work."
         : data.operations.length ? "History is up to date. Expand an operation for its result and reference ID." : "No operations recorded yet. Run an identity check to get started.";
     } catch (error) {
       loaded = false;
       notice.textContent = `${error.message} Previously loaded results, if any, are still shown.`;
     } finally { busy = false; controls(); }
   }
-  run.addEventListener("click", async () => {
+  async function submit(endpoint, input, pending, action) {
     if (busy || uncertain || !loaded || blocked) return;
     busy = true; controls();
-    notice.textContent = "Checking the server identity…";
+    notice.textContent = pending;
     try {
-      const operation = await request("/api/operations/identity-check", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ csrf: panel.dataset.csrf }) });
+      const operation = await request(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ csrf: panel.dataset.csrf, ...input }),
+        signal: AbortSignal.timeout(action === "restart" ? 45000 : 10000),
+      });
       if (!valid(operation)) throw new Error("The server returned an unreadable result.");
       render([...savedOperations.filter(item => item.id !== operation.id), operation]);
-      notice.textContent = outcomes[operation.outcome] || "The check was accepted. Refresh history for its result.";
+      if (operation.outcome === "interrupted") uncertain = true;
+      notice.textContent = outcomes[operation.outcome] || "The operation was accepted. Refresh history for its result.";
+      if (action === "restart") restart.reset();
     } catch (error) {
       uncertain = true;
-      notice.textContent = `${error.message} The check may have been recorded. Refresh history before reloading this page to run another check. It will not be retried automatically.`;
+      notice.textContent = `${error.message} The ${action} may have been recorded. Refresh history before trying again.`;
     } finally { busy = false; controls(); }
+  }
+  run.addEventListener("click", () => {
+    submit("/api/operations/identity-check", {}, "Checking the server identity…", "check");
+  });
+  restart?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (restart.elements.confirm.checked) {
+      submit("/api/operations/runner-restart", { confirm: true }, "Restarting the Gitea runner…", "restart");
+    }
   });
   refresh.addEventListener("click", load);
   load();

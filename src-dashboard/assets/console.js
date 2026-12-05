@@ -332,15 +332,18 @@
   document.querySelectorAll("[data-copy-service]").forEach((button) => {
     button.disabled = false;
     button.addEventListener("click", async () => {
-      const row = button.closest("[data-service]");
+      const row = button.closest("[data-service], [data-office-service]");
+      const office = row.hasAttribute("data-office-service");
       const name = row.querySelector(".service-name strong").textContent;
+      const status = row.querySelector("[data-service-status], [data-office-status]").textContent;
+      const explanation = row.querySelector("[data-copy-impact], [data-office-detail]").textContent;
+      const stale = document.body.dataset.connection === "lost"
+        || (office && document.querySelector("[data-office-check-state]").textContent === "Showing last results");
       const lines = [
-        `SmolOfis · ${document.querySelector("[data-hostname]").textContent}`,
-        `${name}: ${row.querySelector("[data-service-status]").textContent}`,
-        row.querySelector("[data-service-detail]").textContent,
-        `Response time: ${row.querySelector("[data-service-latency]").textContent}`,
-        snapshot ? `Last check: ${new Date(snapshot.updated_at * 1000).toISOString()}` : "Last check: page load",
-        document.body.dataset.connection === "lost" ? "Server connection lost; these are the last known values." : "",
+        "SmolOfis service diagnostics",
+        `${name}: ${status}`,
+        explanation,
+        stale ? "Showing last known results." : "",
       ].filter(Boolean).join("\n");
       let result = row.querySelector(".copy-result");
       if (!result) {

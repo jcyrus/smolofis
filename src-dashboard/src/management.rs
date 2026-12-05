@@ -19,6 +19,11 @@ pub(crate) fn routes(directory_writes: bool) -> Router<Arc<AppState>> {
         .route("/api/operations", get(list))
         .route("/api/operations/{operation_id}", get(status))
         .route("/api/operations/identity-check", post(identity_check));
+    let router = if admin_worker::runner_restart_enabled() {
+        router.route("/api/operations/runner-restart", post(runner_restart))
+    } else {
+        router
+    };
     let router = if directory_writes {
         router
             .route("/api/operations/account-create", post(account_create))
@@ -75,7 +80,7 @@ async fn result(
     match admin_worker::call(operation, admin.guid(), id).await {
         Ok(data) if data.is_null() => StatusCode::NOT_FOUND.into_response(),
         Ok(data) => (if created { StatusCode::CREATED } else { StatusCode::OK }, Json(data)).into_response(),
-        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "Operation service unavailable. Inspect operation history before retrying a submitted check.").into_response(),
+        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "Operation service unavailable. Inspect operation history before retrying a submitted operation.").into_response(),
     }
 }
 
@@ -106,6 +111,28 @@ async fn identity_check(
         return status.into_response();
     }
     result(Operation::IdentityCheck, admin, None, true).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestartInput {
+    csrf: String,
+    confirm: bool,
+}
+
+async fn runner_restart(
+    Extension(auth): Extension<Arc<Auth>>,
+    Extension(admin): Extension<VerifiedAdmin>,
+    headers: HeaderMap,
+    Json(input): Json<RestartInput>,
+) -> Response {
+    if let Err(status) = auth.authorize_operation(&headers, &admin, &input.csrf) {
+        return status.into_response();
+    }
+    if !input.confirm {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    result(Operation::RunnerRestart, admin, None, true).await
 }
 
 #[derive(Deserialize)]

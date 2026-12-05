@@ -81,6 +81,19 @@ recorded elsewhere. Those checks do not imply that production provisioning is
 already installed or enabled. Never point production at the disposable lab
 realm or reuse its users, certificate authority or test passwords.
 
+### Keep existing SMB shares reachable
+
+An isolated Debian lab ran standalone Samba and a Samba directory on separate
+addresses using port 445. DNS returned the directory address and LDAP service
+record. Certificate-verified LDAPS, guest reads, authenticated writes and an
+offline directory restore passed. The file shares stayed reachable while the
+directory was stopped for restore.
+
+Before applying this layout on an appliance, confirm its file-service bindings,
+including loopback, against the directory unit's bindings. Rehearse the exact
+address plan on an installed image and verify the existing UNC paths from a
+client through directory start, stop and recovery.
+
 ## Gitea directory login and migration review
 
 An isolated dev.101 appliance passed Gitea 28.2.0 sign-in with verified LDAPS

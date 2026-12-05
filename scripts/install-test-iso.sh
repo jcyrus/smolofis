@@ -351,6 +351,11 @@ until guest "$FINAL_PASSWORD" "sudo test -s /etc/smolofis/identity/operator-pass
 done
 log "PASS  operator password saved to persistent storage"
 
+if [[ -n "$BASE_ISO" ]]; then
+  guest "$FINAL_PASSWORD" "sudo install -d -m 0700 /var/lib/smolofis/ci-people && sudo install -m 0700 /usr/local/bin/smolofis-panel /var/lib/smolofis/ci-people/panel-before-upgrade" \
+    || die "could not retain the older panel for journal compatibility checks"
+fi
+
 shutdown_vm "$FINAL_PASSWORD"
 
 # ---------------------------------------------------------------------------
@@ -731,7 +736,7 @@ assert_directory_state_preserved() {
 # gitea and other services keep their normal network; use a temporary directory
 # address on a dummy interface for the live DNS and LDAPS acceptance check.
 people_work=/var/lib/smolofis/ci-people
-guest "$FINAL_PASSWORD" "sudo mkdir -m 0700 '$people_work' && sudo mkdir -m 0700 '$people_work/units'"
+guest "$FINAL_PASSWORD" "sudo install -d -m 0700 '$people_work' && sudo mkdir -m 0700 '$people_work/units'"
 tar -C "$repo_dir/config/systemd" -cf - \
   smolofis-admin-worker.service smolofis-admin-worker.service.d \
   smolofis-console-preview.service smolofis-console-preview.service.d \
