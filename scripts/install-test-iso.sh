@@ -707,7 +707,7 @@ test ! -e "$data"
 test ! -L "$data"
 before=$(sha256sum /etc/resolv.conf /etc/hosts /etc/samba/smb.conf)
 (set -o noclobber; cat > "$plan" <<'JSON'
-{"version":1,"dns_domain":"office.smolofis.test","short_domain":"SMOLOFIS","hostname":"smolofis-dc","address":"192.168.254.10","forwarder":null}
+{"version":1,"dns_domain":"office.smolofis.test","short_domain":"SMOLOFIS","hostname":"smolofis-dc","address":"192.168.254.10","forwarder":null,"bind_loopback":false}
 JSON
 )
 if absent=$(smolofis-admin directory-status); then exit 1; fi
@@ -756,6 +756,10 @@ cp /etc/hosts "$work/hosts"
 ip link add smolofis-adtest type dummy
 cleanup() {
     systemctl stop "$unit"
+    if [[ -n "${fixture_pid:-}" ]]; then
+        kill "$fixture_pid" 2>/dev/null || true
+        wait "$fixture_pid" 2>/dev/null || true
+    fi
     ip link del smolofis-adtest
     cat "$work/hosts" > /etc/hosts
     rm -rf "$work" "$tls"
@@ -764,6 +768,27 @@ trap cleanup EXIT
 ip addr add 192.168.254.10/32 dev smolofis-adtest
 ip link set smolofis-adtest up
 printf '192.168.254.10 %s\n' "$hostname" >> /etc/hosts
+python3 -u - <<'PY' > "$work/loopback-listener" &
+import socket
+
+with socket.socket() as listener:
+    listener.bind(('127.0.0.1', 445))
+    listener.listen()
+    print('listening')
+    while True:
+        client, _ = listener.accept()
+        with client:
+            try:
+                client.sendall(b'fixture')
+            except ConnectionError:
+                pass
+PY
+fixture_pid=$!
+for attempt in {1..10}; do
+    if grep -qx listening "$work/loopback-listener"; then break; fi
+    sleep 1
+done
+grep -qx listening "$work/loopback-listener"
 if systemctl start "$unit"; then exit 1; fi
 if systemctl is-active --quiet "$unit"; then exit 1; fi
 systemctl reset-failed "$unit"
@@ -789,6 +814,22 @@ if ! systemctl start "$unit"; then
     exit 1
 fi
 systemctl is-active --quiet "$unit"
+python3 - <<'PY'
+import socket
+import time
+
+with socket.create_connection(('127.0.0.1', 445), timeout=3) as client:
+    with client.makefile('rb') as stream:
+        assert stream.read(7) == b'fixture'
+for attempt in range(20):
+    try:
+        with socket.create_connection(('192.168.254.10', 445), timeout=1):
+            break
+    except OSError:
+        if attempt == 19:
+            raise
+        time.sleep(1)
+PY
 /usr/bin/python3 -I /var/lib/smolofis/ci-people/check.py prepare "$tls"
 systemctl stop "$unit"
 if systemctl is-active --quiet "$unit"; then exit 1; fi
