@@ -778,7 +778,10 @@ with socket.socket() as listener:
     while True:
         client, _ = listener.accept()
         with client:
-            client.sendall(b'fixture')
+            try:
+                client.sendall(b'fixture')
+            except ConnectionError:
+                pass
 PY
 fixture_pid=$!
 for attempt in {1..10}; do
@@ -813,12 +816,19 @@ fi
 systemctl is-active --quiet "$unit"
 python3 - <<'PY'
 import socket
+import time
 
 with socket.create_connection(('127.0.0.1', 445), timeout=3) as client:
     with client.makefile('rb') as stream:
         assert stream.read(7) == b'fixture'
-with socket.create_connection(('192.168.254.10', 445), timeout=3):
-    pass
+for attempt in range(20):
+    try:
+        with socket.create_connection(('192.168.254.10', 445), timeout=1):
+            break
+    except OSError:
+        if attempt == 19:
+            raise
+        time.sleep(1)
 PY
 /usr/bin/python3 -I /var/lib/smolofis/ci-people/check.py prepare "$tls"
 systemctl stop "$unit"
