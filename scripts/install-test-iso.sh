@@ -627,11 +627,16 @@ assert_administration_disabled() {
     [[ "$(guest "$FINAL_PASSWORD" "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090${preview_path}")" == 404 ]] \
       || die "administration preview unexpectedly exposed: ${preview_path}"
   done
-  guest "$FINAL_PASSWORD" "test ! -e /etc/systemd/system/smolofis-admin-worker.service && \
-    test ! -e /etc/systemd/system/smolofis-console-preview.service && \
-    test ! -e /etc/systemd/system/smolofis-console-https-preview.service" \
-    || die "administration candidate units unexpectedly installed"
-  log "PASS  administration previews remain disabled in the installed image"
+  guest "$FINAL_PASSWORD" "set -e
+    test ! -e /etc/smolofis/console-autostart
+    systemctl is-enabled --quiet smolofis-console-autostart.timer
+    for unit in smolofis-console-autostart.timer smolofis-console-autostart.service \
+      smolofis-directory.service smolofis-admin-worker.service \
+      smolofis-console-preview.service smolofis-console-https-preview.service; do
+      test \"\$(systemctl show -p LoadState --value \"\$unit\")\" = loaded
+      if systemctl is-active --quiet \"\$unit\"; then exit 1; fi
+    done" || die "packaged console services were missing or active without opt-in"
+  log "PASS  packaged console and directory remain inactive without persistent opt-in"
 }
 assert_administration_disabled
 
@@ -845,6 +850,8 @@ guest "$FINAL_PASSWORD" "sudo bash -s prepare" \
   < "$(dirname "$0")/dev/identity/verify-audit-lifecycle.sh" \
   || die "could not prepare audit lifecycle fixture"
 log "PASS  locked audit lifecycle fixture prepared before signed update"
+guest "$FINAL_PASSWORD" "sudo install -o root -g root -m 0600 /dev/null /etc/smolofis/console-autostart" \
+  || die "could not persist the console opt-in for the locked-enrollment boot check"
 
 BUNDLE="${WORK}/bundle"
 mkdir -p "$BUNDLE"
@@ -910,6 +917,21 @@ until [[ "$(slot_status active)" == "system-b" ]]; do
   sleep 5
 done
 log "PASS  update booted and was promoted to the active slot"
+guest "$FINAL_PASSWORD" "set -e
+  test -f /etc/smolofis/console-autostart
+  for attempt in \$(seq 1 30); do
+    if systemctl is-active --quiet smolofis-console-autostart.service; then break; fi
+    sleep 2
+  done
+  systemctl is-active --quiet smolofis-console-autostart.service
+  for unit in smolofis-directory.service smolofis-admin-worker.service \
+    smolofis-console-preview.service smolofis-console-https-preview.service; do
+    if systemctl is-active --quiet \"\$unit\"; then exit 1; fi
+  done
+  sudo systemctl stop smolofis-console-autostart.timer smolofis-console-autostart.service
+  sudo unlink /etc/smolofis/console-autostart" \
+  || die "persistent console opt-in did not honor locked enrollment on boot"
+log "PASS  console startup honored locked enrollment after a signed update and reboot"
 guest "$FINAL_PASSWORD" "sudo bash -s verify" \
   < "$(dirname "$0")/dev/identity/verify-audit-lifecycle.sh" \
   || die "audit history or enrollment changed across signed update"

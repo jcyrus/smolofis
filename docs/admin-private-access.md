@@ -117,12 +117,13 @@ port mapping in [RFC 6797 section 8.3](https://www.rfc-editor.org/rfc/rfc6797#se
 The console still requires HTTPS and Secure cookies; application HTTPS routing
 needs a separate design before adding a host-wide policy.
 
-Neither unit has an automatic enable target. For a separately approved VM trial,
+Neither unit has a direct enable target. For a separately approved VM trial,
 a root operator installs the two unit files under `/etc/systemd/system`, runs
 `systemd-analyze verify` on both installed units, runs `systemctl daemon-reload`,
 starts `smolofis-console-preview.service`, runs the
-preflight, and then starts `smolofis-console-https-preview.service`. These steps
-are deliberately not part of the image build or first-boot scripts.
+preflight, and then starts `smolofis-console-https-preview.service`. Installed
+images with the new units can use the persistent opt-in described in
+[production setup](admin-production-setup.md#opt-in-to-console-startup-after-reboot).
 
 Stop the HTTPS candidate with:
 

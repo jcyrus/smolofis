@@ -348,6 +348,9 @@ def prepare(tls):
             (runtime / unit).write_text(source.replace('/etc/smolofis/admin-worker.env', str(worker_env)))
             overrides = runtime / (unit + '.d')
             overrides.mkdir()
+            if unit == 'smolofis-console-preview.service':
+                # This fixture does not provision the production audit log.
+                (overrides / 'audit.conf').symlink_to('/dev/null')
             for name in ('journal', 'management', 'directory-writes'):
                 source = WORK / 'units' / (unit + '.d') / (name + '.conf')
                 if source.is_file():

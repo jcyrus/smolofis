@@ -278,7 +278,7 @@ pub async fn command() -> Result<()> {
         "smolofis-console-preview.service.d/management.conf",
         "smolofis-admin-worker.service.d/journal.conf",
     ];
-    report.add("service_files", units.iter().all(|unit| enrollment::require_trusted_file(&Path::new("/etc/systemd/system").join(unit)).is_ok())
+    report.add("service_files", units.iter().all(|unit| trusted_unit_file(unit))
         && panel.is_some_and(|(uid, _)| worker_uid(uid).is_ok()), "Install the reviewed candidate units/drop-ins and root-owned admin-worker.env with the exact panel UID; file trust alone does not validate service contents.");
     let tailnet = if let Some(host) = origin {
         match tokio::try_join!(
@@ -306,6 +306,18 @@ pub async fn command() -> Result<()> {
         "production console prerequisites are incomplete; no changes made"
     );
     Ok(())
+}
+
+fn trusted_unit_file(unit: &str) -> bool {
+    for directory in ["/etc/systemd/system", "/run/systemd/system", "/usr/lib/systemd/system"] {
+        let path = Path::new(directory).join(unit);
+        match fs::symlink_metadata(&path) {
+            Ok(_) => return enrollment::require_trusted_file(&path).is_ok(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 fn worker_uid(uid: u32) -> Result<()> {

@@ -1,4 +1,4 @@
-# Opt-in test candidate. No install/enable action is performed by image builds.
+# Private HTTPS. Activated by the gated auto-start service or a local operator.
 [Unit]
 Description=Private HTTPS for the SmolOfis enrolled console preview
 Requires=smolofis-console-preview.service tailscaled.service

@@ -1,0 +1,18 @@
+[Unit]
+Description=Start the enrolled SmolOfis console on its private tailnet
+Wants=network-online.target tailscaled.service
+After=network-online.target tailscaled.service
+RequiresMountsFor=/etc/smolofis /var/lib/smolofis
+ConditionPathIsMountPoint=/etc/smolofis
+ConditionPathExists=/etc/smolofis/console-autostart
+StartLimitIntervalSec=15min
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -I /usr/local/lib/smolofis/console-autostart.py
+BindReadOnlyPaths=-/etc/smolofis/console-hosts:/etc/hosts
+TimeoutStartSec=195
+Restart=on-failure
+RestartSec=30

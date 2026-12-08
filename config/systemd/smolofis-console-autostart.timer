@@ -1,0 +1,11 @@
+[Unit]
+Description=Schedule startup of the opted-in SmolOfis console
+ConditionPathIsMountPoint=/etc/smolofis
+ConditionPathExists=/etc/smolofis/console-autostart
+
+[Timer]
+OnBootSec=20s
+Unit=smolofis-console-autostart.service
+
+[Install]
+WantedBy=timers.target
