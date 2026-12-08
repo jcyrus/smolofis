@@ -1,4 +1,4 @@
-# Experimental: not installed or enabled by build-image.sh.
+# Started by console auto-start or explicitly by a local operator.
 # Requires a root-owned /etc/smolofis/admin-worker.env containing PANEL_UID=<numeric
 # uid of smolofis-panel>. Optional drop-ins enable the journal and account changes.
 [Unit]

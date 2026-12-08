@@ -76,6 +76,33 @@ requires an approved maintenance window and owner participation for tailnet
 connection and enrollment. Before enabling the console, verify backup and
 restore, reboot, signed upgrade and fallback, local lockdown, and connected DNS.
 
+### Opt in to console startup after reboot
+
+An image with the console auto-start timer ships the private services and leaves
+them inactive on a fresh installation. After completing the setup above, ensure
+the dedicated directory address is in a persistent network profile and that
+the directory plan sets `bind_loopback` to `false`. If the LDAP hostname requires
+a local mapping, put a root-owned, mode `0644` hosts file in
+`/etc/smolofis/console-hosts`. The console and its startup checks use that file
+without changing the appliance's `/etc/hosts`.
+
+With the directory running and the existing Serve configuration empty, run
+`sudo smolofis-admin console-setup-check`. If using `console-hosts`, run that
+check with the file bound over `/etc/hosts` in a private mount namespace. After
+the check passes, create the persistent opt-in file:
+
+```sh
+sudo install -o root -g root -m 0600 /dev/null /etc/smolofis/console-autostart
+```
+
+On the next boot, the auto-start service checks enrollment, starts the dedicated
+directory, and runs the setup check before requesting private HTTPS. The HTTPS
+unit runs its own access check against the loopback console before opening Serve.
+An incompatible configuration or existing Serve/Funnel route blocks startup.
+Check `journalctl -u smolofis-console-autostart.service` if the console does not
+come up. To disable future automatic starts, remove the opt-in file. To close
+the current HTTPS endpoint, stop `smolofis-console-https-preview.service`.
+
 Native client access, identity lifecycle and private HTTPS have lab acceptance
 recorded elsewhere. Those checks do not imply that production provisioning is
 already installed or enabled. Never point production at the disposable lab

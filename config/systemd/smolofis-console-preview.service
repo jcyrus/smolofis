@@ -1,4 +1,4 @@
-# Opt-in test candidate. Not installed/enabled by build-image.sh.
+# Enrolled console. Started by private transport or explicitly for local checks.
 [Unit]
 Description=SmolOfis enrolled console preview (loopback only)
 After=network.target

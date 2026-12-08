@@ -338,6 +338,8 @@ install -o root -g root -m 0755 "${SCRIPT_DIR}/smolofis-identity.sh" "${ROOTFS}/
 install -d -o root -g root -m 0755 "${ROOTFS}/usr/local/lib/smolofis"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/directory/bootstrap.py" \
     "${ROOTFS}/usr/local/lib/smolofis/directory-bootstrap.py"
+install -o root -g root -m 0644 "${SCRIPT_DIR}/console-autostart.py" \
+    "${ROOTFS}/usr/local/lib/smolofis/console-autostart.py"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/shares/member.py" \
     "${ROOTFS}/usr/local/lib/smolofis/shared-folders-member.py"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/directory/offboarding.py" \
@@ -364,6 +366,17 @@ install -o root -g root -m 0644 \
     "${REPO_ROOT}/config/systemd/smolofis-identity-save.path" \
     "${REPO_ROOT}/config/systemd/smolofis-directory.service" \
     "${ROOTFS}/etc/systemd/system/"
+
+# Install the private console units as image defaults so local preview overrides
+# still work. Only the boot timer is enabled, gated by a persistent opt-in file.
+for unit in smolofis-admin-worker.service smolofis-console-preview.service \
+    smolofis-console-https-preview.service smolofis-console-autostart.service \
+    smolofis-console-autostart.timer smolofis-admin-worker.service.d/journal.conf \
+    smolofis-console-preview.service.d/audit.conf smolofis-console-preview.service.d/management.conf \
+    smolofis-console-preview.service.d/directory-resolution.conf; do
+    install -D -o root -g root -m 0644 "${REPO_ROOT}/config/systemd/${unit}" \
+        "${ROOTFS}/usr/lib/systemd/system/${unit}"
+done
 
 # Recover from hangs. softdog stands in on boards without a hardware watchdog.
 install -d -m 0755 "${ROOTFS}/etc/systemd/system.conf.d" "${ROOTFS}/etc/modules-load.d"
@@ -492,6 +505,7 @@ systemctl --root="${ROOTFS}" enable \
     smolofis-identity.service \
     smolofis-identity-save.path \
     smolofis-tailscale-connect.service \
+    smolofis-console-autostart.timer \
     smolofis-backup.timer \
     smolofis-update-verify.service \
     smolofis-live-mdns.service \
