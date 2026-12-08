@@ -309,7 +309,11 @@ pub async fn command() -> Result<()> {
 }
 
 fn trusted_unit_file(unit: &str) -> bool {
-    for directory in ["/etc/systemd/system", "/run/systemd/system", "/usr/lib/systemd/system"] {
+    for directory in [
+        "/etc/systemd/system",
+        "/run/systemd/system",
+        "/usr/lib/systemd/system",
+    ] {
         let path = Path::new(directory).join(unit);
         match fs::symlink_metadata(&path) {
             Ok(_) => return enrollment::require_trusted_file(&path).is_ok(),
