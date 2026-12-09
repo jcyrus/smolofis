@@ -14,6 +14,8 @@ const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_OPERATIONS: usize = 256;
 const LEGACY_JOURNAL: &str = "journal.json";
 const RUNNER_JOURNAL: &str = "runner-restarts.json";
+const SMB_JOURNAL: &str = "smb-restarts.json";
+const JOURNAL_FILES: [&str; 3] = [LEGACY_JOURNAL, RUNNER_JOURNAL, SMB_JOURNAL];
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -30,6 +32,7 @@ enum Phase {
 enum Kind {
     MachineIdentityCheck,
     RunnerRestart,
+    SmbRestart,
     DirectoryAccountCreate,
     DirectoryAccountReset,
     DirectoryAccountDisable,
@@ -38,6 +41,16 @@ enum Kind {
     SharedFolderCreate,
     SharedFolderAccess,
     SharedFolderUnshare,
+}
+
+impl Kind {
+    fn journal(self) -> &'static str {
+        match self {
+            Self::RunnerRestart => RUNNER_JOURNAL,
+            Self::SmbRestart => SMB_JOURNAL,
+            _ => LEGACY_JOURNAL,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -60,6 +73,9 @@ enum Outcome {
     RunnerRestarted,
     RunnerUnavailable,
     RunnerMaintenanceBusy,
+    SmbRestarted,
+    SmbUnavailable,
+    SmbMaintenanceBusy,
     Interrupted,
 }
 
@@ -145,10 +161,15 @@ impl Operation {
         anyhow::ensure!(
             match self.kind {
                 Kind::MachineIdentityCheck => self.target.is_none() && self.target_guid.is_none(),
-                Kind::RunnerRestart => {
+                Kind::RunnerRestart | Kind::SmbRestart => {
                     self.actor_guid.is_some()
                         && self.target_guid.is_none()
-                        && self.target.as_deref() == Some("runner")
+                        && self.target.as_deref()
+                            == Some(if self.kind == Kind::RunnerRestart {
+                                "runner"
+                            } else {
+                                "smb"
+                            })
                 }
                 Kind::SharedFolderCreate | Kind::SharedFolderAccess | Kind::SharedFolderUnshare =>
                     self.actor_guid.is_some()
@@ -201,6 +222,16 @@ impl Operation {
                         Kind::RunnerRestart,
                         Phase::Failed,
                         Some(Outcome::RunnerUnavailable | Outcome::RunnerMaintenanceBusy)
+                    )
+                    | (
+                        Kind::SmbRestart,
+                        Phase::Succeeded,
+                        Some(Outcome::SmbRestarted)
+                    )
+                    | (
+                        Kind::SmbRestart,
+                        Phase::Failed,
+                        Some(Outcome::SmbUnavailable | Outcome::SmbMaintenanceBusy)
                     )
                     | (
                         Kind::DirectoryAccountCreate,
@@ -294,7 +325,7 @@ impl Journal {
         anyhow::ensure!(
             self.version == 1
                 && valid_id(&self.machine_id_digest)
-                && self.operations.len() <= MAX_OPERATIONS * 2,
+                && self.operations.len() <= MAX_OPERATIONS * JOURNAL_FILES.len(),
             "unsupported or oversized operation journal"
         );
         let mut ids = std::collections::HashSet::new();
@@ -410,27 +441,29 @@ impl Store {
             journal
                 .operations
                 .iter()
-                .all(|operation| operation.kind != Kind::RunnerRestart),
-            "runner restart in the legacy journal"
+                .all(|operation| operation.kind.journal() == LEGACY_JOURNAL),
+            "service restart in the legacy journal"
         );
-        match Self::read_journal(base, RUNNER_JOURNAL, uid) {
-            Ok(runner) => {
-                anyhow::ensure!(
-                    runner.machine_id_digest == journal.machine_id_digest
-                        && runner
-                            .operations
-                            .iter()
-                            .all(|operation| operation.kind == Kind::RunnerRestart),
-                    "invalid runner journal scope"
-                );
-                journal.operations.extend(runner.operations);
-                journal.validate()?;
+        for name in [RUNNER_JOURNAL, SMB_JOURNAL] {
+            match Self::read_journal(base, name, uid) {
+                Ok(restarts) => {
+                    anyhow::ensure!(
+                        restarts.machine_id_digest == journal.machine_id_digest
+                            && restarts
+                                .operations
+                                .iter()
+                                .all(|op| op.kind.journal() == name),
+                        "invalid service restart journal scope"
+                    );
+                    journal.operations.extend(restarts.operations);
+                    journal.validate()?;
+                }
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) => {}
+                Err(error) => return Err(error),
             }
-            Err(error)
-                if error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) => {}
-            Err(error) => return Err(error),
         }
         Ok(Self {
             base: base.to_owned(),
@@ -468,9 +501,9 @@ impl Store {
         Ok(journal)
     }
 
-    fn save(&self, runner: bool) -> Result<()> {
+    fn save(&self, name: &str) -> Result<()> {
         self.journal.validate()?;
-        // Older slots read only journal.json and cannot deserialize restart records.
+        // Keep each restart kind in its own file for older-slot compatibility.
         let journal = Journal {
             version: self.journal.version,
             machine_id_digest: self.journal.machine_id_digest.clone(),
@@ -478,7 +511,7 @@ impl Store {
                 .journal
                 .operations
                 .iter()
-                .filter(|operation| (operation.kind == Kind::RunnerRestart) == runner)
+                .filter(|operation| operation.kind.journal() == name)
                 .cloned()
                 .collect(),
         };
@@ -487,35 +520,20 @@ impl Store {
             bytes.len() as u64 <= MAX_BYTES,
             "operation journal exceeds capacity"
         );
-        write_protected_file(
-            &self.base,
-            if runner {
-                RUNNER_JOURNAL
-            } else {
-                LEGACY_JOURNAL
-            },
-            &bytes,
-        )
-        .context("journal commit uncertain; inspect operation status before retrying")
+        write_protected_file(&self.base, name, &bytes)
+            .context("journal commit uncertain; inspect operation status before retrying")
     }
 
     fn ordered_journal(mut self) -> Journal {
-        let (runner, legacy): (Vec<_>, Vec<_>) = self
+        let (smb, others): (Vec<_>, Vec<_>) = self
             .journal
             .operations
             .into_iter()
+            .partition(|op| op.kind == Kind::SmbRestart);
+        let (runner, legacy): (Vec<_>, Vec<_>) = others
+            .into_iter()
             .partition(|operation| operation.kind == Kind::RunnerRestart);
-        let mut runner = runner.into_iter().peekable();
-        self.journal.operations = Vec::with_capacity(legacy.len() + runner.len());
-        for operation in legacy {
-            while runner.peek().is_some_and(|next| {
-                next.transitions[0].timestamp_ms <= operation.transitions[0].timestamp_ms
-            }) {
-                self.journal.operations.extend(runner.next());
-            }
-            self.journal.operations.push(operation);
-        }
-        self.journal.operations.extend(runner);
+        self.journal.operations = merge_operation_order(merge_operation_order(legacy, runner), smb);
         self.journal
     }
 
@@ -539,8 +557,7 @@ impl Store {
             self.journal
                 .operations
                 .iter()
-                .filter(|operation| (operation.kind == Kind::RunnerRestart)
-                    == (kind == Kind::RunnerRestart))
+                .filter(|operation| operation.kind.journal() == kind.journal())
                 .count()
                 < MAX_OPERATIONS,
             "operation journal capacity reached"
@@ -569,7 +586,7 @@ impl Store {
             }],
             outcome: None,
         });
-        self.save(kind == Kind::RunnerRestart)
+        self.save(kind.journal())
             .with_context(|| format!("Operation {id}"))?;
         Ok(id)
     }
@@ -582,33 +599,42 @@ impl Store {
             .find(|operation| operation.id.eq_ignore_ascii_case(id))
             .context("unknown operation ID")?;
         operation.transition(phase, outcome)?;
-        let runner = operation.kind == Kind::RunnerRestart;
-        self.save(runner).with_context(|| format!("Operation {id}"))
+        let name = operation.kind.journal();
+        self.save(name).with_context(|| format!("Operation {id}"))
     }
 
     fn recover(&mut self) -> Result<usize> {
         let mut recovered = 0;
-        let mut legacy_changed = false;
-        let mut runner_changed = false;
+        let mut changed = std::collections::HashSet::new();
         for operation in &mut self.journal.operations {
             if matches!(operation.phase(), Phase::Queued | Phase::Running) {
                 operation.transition(Phase::Unknown, Some(Outcome::Interrupted))?;
                 recovered += 1;
-                if operation.kind == Kind::RunnerRestart {
-                    runner_changed = true;
-                } else {
-                    legacy_changed = true;
-                }
+                changed.insert(operation.kind.journal());
             }
         }
-        if legacy_changed {
-            self.save(false)?;
-        }
-        if runner_changed {
-            self.save(true)?;
+        for name in JOURNAL_FILES {
+            if changed.contains(name) {
+                self.save(name)?;
+            }
         }
         Ok(recovered)
     }
+}
+
+fn merge_operation_order(earlier: Vec<Operation>, later: Vec<Operation>) -> Vec<Operation> {
+    let mut result = Vec::with_capacity(earlier.len() + later.len());
+    let mut later = later.into_iter().peekable();
+    for operation in earlier {
+        while later.peek().is_some_and(|next| {
+            next.transitions[0].timestamp_ms <= operation.transitions[0].timestamp_ms
+        }) {
+            result.extend(later.next());
+        }
+        result.push(operation);
+    }
+    result.extend(later);
+    result
 }
 
 fn initialize(base: &Path) -> Result<()> {
@@ -836,27 +862,56 @@ pub(crate) fn worker_ready(base: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn worker_restart_runner(
+pub(crate) struct RestartTarget {
+    kind: Kind,
+    target: &'static str,
+    container: &'static str,
+    restarted: Outcome,
+    unavailable: Outcome,
+    maintenance_busy: Outcome,
+}
+
+pub(crate) const RUNNER_RESTART: RestartTarget = RestartTarget {
+    kind: Kind::RunnerRestart,
+    target: "runner",
+    container: "smolofis-gitea-runner",
+    restarted: Outcome::RunnerRestarted,
+    unavailable: Outcome::RunnerUnavailable,
+    maintenance_busy: Outcome::RunnerMaintenanceBusy,
+};
+
+pub(crate) const SMB_RESTART: RestartTarget = RestartTarget {
+    kind: Kind::SmbRestart,
+    target: "smb",
+    container: "smolofis-standalone-smb",
+    restarted: Outcome::SmbRestarted,
+    unavailable: Outcome::SmbUnavailable,
+    maintenance_busy: Outcome::SmbMaintenanceBusy,
+};
+
+pub(crate) fn worker_restart_service(
     base: &Path,
     actor: &str,
     uid: u32,
+    target: &RestartTarget,
 ) -> Result<serde_json::Value> {
     crate::enrollment::require_root()?;
     let mut store = Store::open(base)?;
     let id = store.enqueue_as(
         Some((actor, uid)),
-        Kind::RunnerRestart,
-        Some("runner"),
+        target.kind,
+        Some(target.target),
         None,
         None,
     )?;
     store.advance(&id, Phase::Running, None)?;
-    let outcome = restart_runner(
+    let outcome = restart_service(
         Path::new("/run/smolofis-gitea-maintenance.lock"),
-        runner_command,
+        target,
+        |args| restart_command(target, args),
     );
     let phase = match outcome {
-        Outcome::RunnerRestarted => Phase::Succeeded,
+        Outcome::RunnerRestarted | Outcome::SmbRestarted => Phase::Succeeded,
         Outcome::Interrupted => Phase::Unknown,
         _ => Phase::Failed,
     };
@@ -870,33 +925,34 @@ pub(crate) fn worker_restart_runner(
     )?)
 }
 
-fn restart_runner(
+fn restart_service(
     lock_path: &Path,
+    target: &RestartTarget,
     mut command: impl FnMut(&[&str]) -> Option<Vec<u8>>,
 ) -> Outcome {
     // Hold the same lock as backups, restore and infrastructure start/stop.
     // Never create a second lock if the infrastructure has not initialized it.
     let Ok(lock) = File::open(lock_path) else {
-        return Outcome::RunnerUnavailable;
+        return target.unavailable;
     };
     if lock.try_lock().is_err() {
-        return Outcome::RunnerMaintenanceBusy;
+        return target.maintenance_busy;
     }
     const STATE: &[&str] = &["container", "inspect", "--format", "{{.State.Status}}"];
     match command(STATE).as_deref() {
         Some(b"running\n" | b"exited\n" | b"created\n") => (),
-        _ => return Outcome::RunnerUnavailable,
+        _ => return target.unavailable,
     }
     if command(&["container", "restart", "--timeout", "8"]).is_none() {
         return Outcome::Interrupted;
     }
     match command(STATE).as_deref() {
-        Some(b"running\n") => Outcome::RunnerRestarted,
+        Some(b"running\n") => target.restarted,
         _ => Outcome::Interrupted,
     }
 }
 
-fn runner_command(args: &[&str]) -> Option<Vec<u8>> {
+fn restart_command(target: &RestartTarget, args: &[&str]) -> Option<Vec<u8>> {
     let output = std::process::Command::new("/usr/bin/timeout")
         .args([
             "--kill-after=1s",
@@ -906,7 +962,7 @@ fn runner_command(args: &[&str]) -> Option<Vec<u8>> {
             "unix:///var/run/docker.sock",
         ])
         .args(args)
-        .arg("smolofis-gitea-runner")
+        .arg(target.container)
         .env_clear()
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -1128,7 +1184,9 @@ mod tests {
         let held = File::open(&path).unwrap();
         held.try_lock().unwrap();
         assert_eq!(
-            restart_runner(&path, |_| panic!("runner command during maintenance")),
+            restart_service(&path, &RUNNER_RESTART, |_| panic!(
+                "runner command during maintenance"
+            )),
             Outcome::RunnerMaintenanceBusy
         );
         drop(held);
@@ -1138,7 +1196,7 @@ mod tests {
         ] {
             let mut calls = Vec::new();
             assert_eq!(
-                restart_runner(&path, |args| {
+                restart_service(&path, &RUNNER_RESTART, |args| {
                     calls.push(args[1].to_owned());
                     Some(match calls.len() {
                         1 => b"running\n".to_vec(),
@@ -1196,6 +1254,60 @@ mod tests {
                 .as_deref(),
             Some(actor.as_str())
         );
+    }
+
+    #[test]
+    fn smb_restart_uses_maintenance_lock_and_its_own_journal() {
+        let (fixture, uid) = fixture();
+        let base = &fixture.0;
+        let legacy = fs::read(base.join(LEGACY_JOURNAL)).unwrap();
+        let mut store = Store::open_checked(base, uid).unwrap();
+        let actor = "ab".repeat(16);
+        let runner = store
+            .enqueue_as(
+                Some((&actor, 65534)),
+                Kind::RunnerRestart,
+                Some("runner"),
+                None,
+                None,
+            )
+            .unwrap();
+        store.advance(&runner, Phase::Running, None).unwrap();
+        store
+            .advance(&runner, Phase::Succeeded, Some(Outcome::RunnerRestarted))
+            .unwrap();
+        let runner_bytes = fs::read(base.join(RUNNER_JOURNAL)).unwrap();
+        assert_eq!(
+            restart_service(&base.join("journal.lock"), &SMB_RESTART, |_| {
+                panic!("SMB command during maintenance")
+            }),
+            Outcome::SmbMaintenanceBusy
+        );
+        let smb = store
+            .enqueue_as(
+                Some((&actor, 65534)),
+                Kind::SmbRestart,
+                Some("smb"),
+                None,
+                None,
+            )
+            .unwrap();
+        store.advance(&smb, Phase::Running, None).unwrap();
+        assert!(store
+            .advance(&smb, Phase::Succeeded, Some(Outcome::RunnerRestarted))
+            .is_err());
+        store
+            .advance(&smb, Phase::Succeeded, Some(Outcome::SmbRestarted))
+            .unwrap();
+        drop(store);
+        let restored = Store::open_checked(base, uid).unwrap();
+        assert_eq!(restored.journal.operations.len(), 2);
+        assert_eq!(
+            restored.journal.operations[1].outcome,
+            Some(Outcome::SmbRestarted)
+        );
+        assert_eq!(fs::read(base.join(LEGACY_JOURNAL)).unwrap(), legacy);
+        assert_eq!(fs::read(base.join(RUNNER_JOURNAL)).unwrap(), runner_bytes);
     }
 
     #[test]
@@ -1543,12 +1655,12 @@ mod tests {
                 operation
             })
             .collect();
-        store.save(false).unwrap();
+        store.save(LEGACY_JOURNAL).unwrap();
         let bytes = fs::read(&path).unwrap();
         assert!(store.enqueue().is_err());
         assert_eq!(fs::read(&path).unwrap(), bytes);
         store.journal.operations[1].id = store.journal.operations[0].id.clone();
-        assert!(store.save(false).is_err());
+        assert!(store.save(LEGACY_JOURNAL).is_err());
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 }

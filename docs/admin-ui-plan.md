@@ -153,6 +153,13 @@ See [prototype protocol](identity-prototype.md).
   includes the service, its status, and fixed guidance. It omits device
   addresses, hostnames, raw probe messages and exact check times.
 - [ ] Explicit targeted SMB/application restarts with disruption warnings.
+  - The standalone SMB restart preview requires administrator confirmation and
+    warns about disconnects and interrupted transfers. It uses the existing
+    maintenance lock and stores its result in `smb-restarts.json` so older
+    slots can still read the identity and runner journals. Enable it locally
+    with `SMOLOFIS_SMB_RESTART=true` in both the enrolled console and the
+    administration worker. A successful operation checks that Docker reports
+    the container running. Share access is a separate client check.
   - A lab-only Gitea runner restart requires administrator confirmation and
     shares the backup and infrastructure maintenance lock. The operation
     journal records the actor and the result of checking the container after

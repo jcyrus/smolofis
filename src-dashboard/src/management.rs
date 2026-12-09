@@ -24,6 +24,11 @@ pub(crate) fn routes(directory_writes: bool) -> Router<Arc<AppState>> {
     } else {
         router
     };
+    let router = if admin_worker::smb_restart_enabled() {
+        router.route("/api/operations/smb-restart", post(smb_restart))
+    } else {
+        router
+    };
     let router = if directory_writes {
         router
             .route("/api/operations/account-create", post(account_create))
@@ -126,13 +131,32 @@ async fn runner_restart(
     headers: HeaderMap,
     Json(input): Json<RestartInput>,
 ) -> Response {
-    if let Err(status) = auth.authorize_operation(&headers, &admin, &input.csrf) {
+    restart(Operation::RunnerRestart, &auth, admin, &headers, input).await
+}
+
+async fn smb_restart(
+    Extension(auth): Extension<Arc<Auth>>,
+    Extension(admin): Extension<VerifiedAdmin>,
+    headers: HeaderMap,
+    Json(input): Json<RestartInput>,
+) -> Response {
+    restart(Operation::SmbRestart, &auth, admin, &headers, input).await
+}
+
+async fn restart(
+    operation: Operation,
+    auth: &Auth,
+    admin: VerifiedAdmin,
+    headers: &HeaderMap,
+    input: RestartInput,
+) -> Response {
+    if let Err(status) = auth.authorize_operation(headers, &admin, &input.csrf) {
         return status.into_response();
     }
     if !input.confirm {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    result(Operation::RunnerRestart, admin, None, true).await
+    result(operation, admin, None, true).await
 }
 
 #[derive(Deserialize)]
