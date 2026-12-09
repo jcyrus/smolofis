@@ -135,7 +135,8 @@ run_backup() (
     log "archiving Coolify files and device configuration"
     tar -czf "${partial}/coolify-files.tar.gz" --exclude=coolify/db --exclude=coolify/redis \
         --exclude=coolify/backups -C "${STATE_ROOT}" coolify
-    tar -czf "${partial}/config.tar.gz" --exclude="${SMB_CONFIG}" -C / etc/smolofis
+    tar -czf "${partial}/config.tar.gz" --exclude="${SMB_CONFIG}" \
+        --exclude='etc/smolofis/.smb-restore.*' -C / etc/smolofis
 
     archive_app_volumes "${partial}/app-volumes.tar.gz"
     archive_smb "${partial}/standalone-smb.tar.gz"
@@ -177,6 +178,98 @@ run_push() {
     log "copy complete"
 }
 
+# Use separate staging directories so each install is a same-mount rename,
+# including on appliances with separate persistent configuration and data mounts.
+stage_smb_restore() {
+    local archive="$1" path
+    [[ -f "${archive}" && ! -L "${archive}" ]] || die "invalid standalone SMB archive"
+    smb_config_stage="$(mktemp -d /etc/smolofis/.smb-restore.XXXXXXXX)"
+    tar --acls --xattrs --xattrs-include='*' --numeric-owner -xzf "${archive}" \
+        -C "${staging}/data" standalone-smb/{office,public,state} \
+        -C "${smb_config_stage}" "${SMB_CONFIG}"
+    for path in "${smb_config_stage}/${SMB_CONFIG}" "${staging}/data/standalone-smb"/{office,public,state}; do
+        [[ -d "${path}" && ! -L "${path}" ]] || die "invalid staged standalone SMB directory"
+    done
+    path="${smb_config_stage}/${SMB_CONFIG}/smb.conf"
+    [[ -f "${path}" && ! -L "${path}" ]] || die "standalone SMB archive has no regular smb.conf"
+    for path in "/${SMB_CONFIG}" "${SMB_DATA}"; do
+        if [[ -e "${path}" || -L "${path}" ]]; then
+            [[ -d "${path}" && ! -L "${path}" ]] || die "invalid live standalone SMB directory"
+        fi
+    done
+    sync -f "${smb_config_stage}"
+}
+
+restore_smb() (
+    local container running=false committed=0 rollback_failed=0
+    local new_config="${smb_config_stage}/${SMB_CONFIG}" new_data="${staging}/data/standalone-smb"
+    local old_config="${smb_config_stage}/previous" old_data="${staging}/previous-smb"
+    local recovery_marker="${staging}/keep-smb-recovery"
+    container="$(docker ps -a --filter "name=^/${SMB_SERVICE}$" --format '{{.Names}}')"
+    if [[ -n "${container}" ]]; then
+        [[ "${container}" == "${SMB_SERVICE}" ]] || die "unexpected standalone SMB container"
+        running="$(docker container inspect --format '{{.State.Running}}' "${container}")"
+        [[ "${running}" == true || "${running}" == false ]] || die "could not determine standalone SMB state"
+    fi
+
+    restore_previous() {
+        local live="$1" fresh="$2" previous="$3"
+        if [[ ! -e "${fresh}" && ! -L "${fresh}" ]]; then
+            mv -T -- "${live}" "${fresh}" || return 1
+        fi
+        if [[ -e "${previous}" ]]; then
+            mv -T -- "${previous}" "${live}" || return 1
+        fi
+    }
+
+    finish_smb_restore() {
+        if (( committed )); then
+            rm -- "${recovery_marker}"
+            return
+        fi
+        if [[ "${running}" == true ]] && ! docker stop "${container}" >/dev/null; then
+            rollback_failed=1
+        fi
+        if (( ! rollback_failed )); then
+            restore_previous "${SMB_DATA}" "${new_data}" "${old_data}" || rollback_failed=1
+            restore_previous "/${SMB_CONFIG}" "${new_config}" "${old_config}" || rollback_failed=1
+        fi
+        if (( rollback_failed )); then
+            log "standalone SMB rollback incomplete; recovery files remain in ${staging} and ${smb_config_stage}"
+        else
+            rm -- "${recovery_marker}"
+            if [[ "${running}" == true ]]; then
+                docker start "${container}" >/dev/null || log "previous standalone SMB files returned; could not restart its container"
+            fi
+        fi
+    }
+
+    # Keep both staging directories if replacement is interrupted before rollback.
+    touch "${recovery_marker}"
+    trap finish_smb_restore EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if [[ "${running}" == true ]]; then
+        log "stopping standalone SMB to restore its files and accounts"
+        docker stop "${container}" >/dev/null
+    fi
+    [[ ! -e "/${SMB_CONFIG}" ]] || mv -T -- "/${SMB_CONFIG}" "${old_config}"
+    [[ ! -e "${SMB_DATA}" ]] || mv -T -- "${SMB_DATA}" "${old_data}"
+    mv -T -- "${new_config}" "/${SMB_CONFIG}"
+    mv -T -- "${new_data}" "${SMB_DATA}"
+    sync -f "/${SMB_CONFIG}"
+    sync -f "${SMB_DATA}"
+    if [[ "${running}" == true ]]; then
+        docker start "${container}" >/dev/null || die "could not start restored standalone SMB"
+        [[ "$(docker container inspect --format '{{.State.Running}}' "${container}")" == true ]] \
+            || die "restored standalone SMB did not start"
+    elif [[ -z "${container}" ]]; then
+        log "standalone SMB data restored; provision its container to serve the shares"
+    fi
+    committed=1
+)
+
 run_restore() (
     local name="${1:-}" source
     source="${BACKUP_ROOT}/${name}"
@@ -188,13 +281,17 @@ run_restore() (
     staging="$(mktemp -d "${STATE_ROOT}/.gitea-restore.XXXXXXXX")"
     current_gitea="${STATE_ROOT}/gitea"
     previous_gitea="${staging}/previous-gitea"
+    smb_config_stage=""
     cleanup_restore() {
         if [[ ! -e "${current_gitea}" && ! -L "${current_gitea}" \
             && ( -e "${previous_gitea}" || -L "${previous_gitea}" ) ]]; then
             mv -T -- "${previous_gitea}" "${current_gitea}" \
                 || die "Could not return the previous Gitea directory. It remains at ${previous_gitea}."
         fi
-        rm -rf -- "${staging}"
+        if [[ ! -e "${staging}/keep-smb-recovery" ]]; then
+            rm -rf -- "${staging}"
+            if [[ -n "${smb_config_stage}" ]]; then rm -rf -- "${smb_config_stage}"; fi
+        fi
     }
     trap cleanup_restore EXIT
     trap 'exit 129' HUP
@@ -208,6 +305,10 @@ run_restore() (
     # Test the settings that firstboot and Compose will see after restoring the
     # configuration, including env files and overrides at their original paths.
     cp -a /etc/smolofis "${staging}/etc/"
+    if [[ -e "${source}/standalone-smb.tar.gz" || -L "${source}/standalone-smb.tar.gz" ]]; then
+        log "staging the standalone SMB archive"
+        stage_smb_restore "${source}/standalone-smb.tar.gz"
+    fi
     tar -xzf "${source}/config.tar.gz" -C "${staging}"
     [[ -d "${staged_config}" && ! -L "${staged_config}" ]] || die "invalid staged device configuration"
     install -m 0644 /usr/share/smolofis/docker-compose.yml "${staged_config}/docker-compose.yml"
@@ -219,6 +320,11 @@ run_restore() (
         die "Gitea browser session cleanup failed before the restore changed the live stack."
     fi
     sync -f "${staging}"
+
+    if [[ -n "${smb_config_stage}" ]]; then
+        log "restoring standalone SMB configuration, files, and accounts"
+        restore_smb
+    fi
 
     log "stopping the services being restored"
     docker stop smolofis-gitea-runner smolofis-gitea smolofis-coolify >/dev/null
