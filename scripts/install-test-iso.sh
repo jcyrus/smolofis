@@ -677,16 +677,81 @@ log "PASS  old shipped images are pruned, and other images are kept"
 
 guest "$FINAL_PASSWORD" "docker run -d --name app-data-test --label coolify.managed=true --label com.docker.compose.project=app-data-test -v app-data-test:/data busybox:musl sh -c 'echo keep > /data/value; exec sleep 86400'" >/dev/null \
   || die "could not start the app data test container"
+guest "$FINAL_PASSWORD" "sudo bash -se" <<'EOF' || die "could not provision the standalone SMB backup fixture"
+config=/etc/smolofis/standalone-smb
+data=/var/lib/smolofis/standalone-smb
+install -d "$config" "$data"/{office,public,state}
+printf 'saved-config\n' > "$config/smb.conf"
+printf 'saved-office\n' > "$data/office/saved"
+printf 'saved-public\n' > "$data/public/saved"
+printf 'saved-state\n' > "$data/state/saved"
+chmod 0640 "$data/office/saved"
+chown 15500:15500 "$data/office/saved"
+python3 -c 'import os,sys; os.setxattr(sys.argv[1], "user.smolofis_test", b"saved attribute")' "$data/office/saved"
+docker run -d --name smolofis-standalone-smb --network none \
+    -v "$config:/config:ro" -v "$data/office:/shares/office" \
+    -v "$data/public:/shares/public" -v "$data/state:/state" \
+    busybox:musl sleep 86400
+EOF
 wait_coolify_migrations
 guest "$FINAL_PASSWORD" "sudo smolofis-backup run" >/dev/null || die "backup with app data failed"
 wait_gitea
 guest "$FINAL_PASSWORD" "docker exec app-data-test true" || die "the app was not restarted after the backup"
 guest "$FINAL_PASSWORD" "docker exec app-data-test sh -c 'echo changed > /data/value'" || die "could not change app data"
 app_backup="$(guest "$FINAL_PASSWORD" "sudo smolofis-backup list" | tail -n 1)"
+guest "$FINAL_PASSWORD" "sudo bash -se -- ${app_backup}" <<'EOF' || die "corrupt standalone SMB restore changed running services or files"
+source=/var/lib/smolofis/backups/$1
+data=/var/lib/smolofis/standalone-smb
+invalid=/var/lib/smolofis/backups/.ci-invalid-smb
+test -s "$source/standalone-smb.tar.gz"
+mkdir "$invalid"
+cp "$source/gitea.tar.gz" "$invalid/"
+printf 'invalid archive\n' > "$invalid/standalone-smb.tar.gz"
+printf 'current version\n' > "$data/office/saved"
+touch "$data/office/current-only"
+before=$(docker inspect --format '{{.State.StartedAt}}' smolofis-standalone-smb smolofis-gitea)
+if smolofis-backup restore .ci-invalid-smb --yes; then exit 1; fi
+test "$before" = "$(docker inspect --format '{{.State.StartedAt}}' smolofis-standalone-smb smolofis-gitea)"
+test "$(cat "$data/office/saved")" = 'current version'
+rm -r "$invalid"
+EOF
+guest "$FINAL_PASSWORD" "sudo bash -se -- ${app_backup}" <<'EOF' || die "standalone SMB restore did not roll back after failed restart"
+shim=$(mktemp -d)
+trap 'rm -rf "$shim"' EXIT
+export SMB_TEST_FAILED_START="$shim/failed"
+cat > "$shim/docker" <<'WRAPPER'
+#!/bin/bash
+if [[ "$*" == 'start smolofis-standalone-smb' && ! -e "$SMB_TEST_FAILED_START" ]]; then
+    touch "$SMB_TEST_FAILED_START"
+    exit 1
+fi
+exec /usr/bin/docker "$@"
+WRAPPER
+chmod 0700 "$shim/docker"
+before=$(docker inspect --format '{{.State.StartedAt}}' smolofis-gitea)
+if PATH="$shim:$PATH" smolofis-backup restore "$1" --yes; then exit 1; fi
+test -f "$SMB_TEST_FAILED_START"
+test "$before" = "$(docker inspect --format '{{.State.StartedAt}}' smolofis-gitea)"
+docker exec smolofis-standalone-smb grep -Fxq 'current version' /shares/office/saved
+docker exec smolofis-standalone-smb test -f /shares/office/current-only
+EOF
+log "PASS  failed standalone SMB startup rolls back the files and restarts the previous container"
 guest "$FINAL_PASSWORD" "sudo smolofis-backup restore ${app_backup} --yes" >/dev/null || die "restore with app data failed"
 wait_gitea
 guest "$FINAL_PASSWORD" "docker exec app-data-test cat /data/value" | grep -qx keep \
   || die "restore did not bring app data back"
+guest "$FINAL_PASSWORD" "sudo bash -se" <<'EOF' || die "standalone SMB restore did not recover backup files or restart the container"
+docker exec smolofis-standalone-smb grep -Fxq saved-config /config/smb.conf
+docker exec smolofis-standalone-smb grep -Fxq saved-office /shares/office/saved
+docker exec smolofis-standalone-smb grep -Fxq saved-public /shares/public/saved
+docker exec smolofis-standalone-smb grep -Fxq saved-state /state/saved
+test "$(stat -c '%u:%g:%a' /var/lib/smolofis/standalone-smb/office/saved)" = 15500:15500:640
+python3 -c 'import os,sys; assert os.getxattr(sys.argv[1], "user.smolofis_test") == b"saved attribute"' /var/lib/smolofis/standalone-smb/office/saved
+test ! -e /var/lib/smolofis/standalone-smb/office/current-only
+docker rm -f smolofis-standalone-smb >/dev/null
+rm -r /etc/smolofis/standalone-smb /var/lib/smolofis/standalone-smb
+EOF
+log "PASS  standalone SMB restore stages corrupt input safely and restores all bind mounts and ownership"
 guest "$FINAL_PASSWORD" "docker rm -f app-data-test && docker volume rm app-data-test" >/dev/null
 wait_ready "after restoring app data"
 log "PASS  backup and restore cover deployed apps' data"

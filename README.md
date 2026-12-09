@@ -134,10 +134,13 @@ Backups contain secrets, so only send them somewhere you trust.
 
 On appliances with the standalone SMB service, the nightly
 backup stores the share files, Samba configuration, and credential database
-in `standalone-smb.tar.gz`. A running Samba container stops while its files
-are archived. Extract that archive into a separate recovery directory to
-inspect or recover files. The Gitea and Coolify restore command leaves the
-live standalone SMB configuration and files in place.
+in `standalone-smb.tar.gz`. The backup and restore commands briefly stop a
+running standalone Samba container. When the archive is present, restore
+replaces the standalone share files, configuration, and accounts with the
+saved copies. If the target has no standalone Samba container, restore places
+the files on disk and reports that the container still needs provisioning.
+Older backups without this archive leave standalone SMB as it is. To inspect
+an archive or recover individual files, extract it into a separate directory.
 
 ---
 
