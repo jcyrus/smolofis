@@ -1,5 +1,6 @@
 """Installed-image fixture for People writes and A/B journal compatibility."""
 from contextlib import ExitStack
+import fcntl
 import http.client
 import http.cookies
 import http.server
@@ -184,6 +185,7 @@ def exercise(db, tls, passwords, uid):
             session = 'smolofis_session=' + cookie.value
             status, html, _ = request('/console/services')
             assert status == 200 and b'data-office-service="runner"' in html
+            assert b'data-service-restart="smb-restart"' in html
             service_health = '/api/console/service-health'
             # The fixture pauses app containers to leave resources for Samba.
             # Sample the paused runner while the authenticated console is up.
@@ -231,6 +233,33 @@ def exercise(db, tls, passwords, uid):
                 change_pause('pause', runner)
             print('PASS: confirmed runner restart records the operator and verifies the restarted container')
 
+            smb_restart = '/api/operations/smb-restart'
+            assert request(smb_restart, account={'csrf': csrf, 'confirm': False})[0] == 400
+            assert request(smb_restart, account={'csrf': 'invalid', 'confirm': True})[0] == 403
+            assert request(smb_restart, account={'csrf': csrf, 'confirm': True, 'target': runner})[0] == 422
+            smb = 'smolofis-standalone-smb'
+            assert not run('docker', 'ps', '-a', '-q', '--filter', 'name=^/' + smb + '$').strip()
+            run('docker', 'run', '--detach', '--network', 'none', '--name', smb, 'busybox:musl', 'sleep', '86400')
+            try:
+                started = run('docker', 'inspect', '--format', '{{.State.StartedAt}}', smb)
+                with Path('/run/smolofis-gitea-maintenance.lock').open('rb') as maintenance:
+                    fcntl.flock(maintenance, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    status, body, _ = request(smb_restart, account={'csrf': csrf, 'confirm': True})
+                    assert status == 201
+                    smb_blocked = json.loads(body)
+                    assert smb_blocked['outcome'] == 'smb_maintenance_busy'
+                    assert run('docker', 'inspect', '--format', '{{.State.StartedAt}}', smb) == started
+                status, body, _ = request(smb_restart, account={'csrf': csrf, 'confirm': True})
+                assert status == 201
+                smb_restarted = json.loads(body)
+                assert smb_restarted['actor_guid'] == actor and smb_restarted['target'] == 'smb'
+                assert smb_restarted['kind'] == 'smb_restart' and smb_restarted['outcome'] == 'smb_restarted'
+                assert smb_restarted['transitions'][-1]['phase'] == 'succeeded'
+                assert run('docker', 'inspect', '--format', '{{.State.StartedAt}}', smb) != started
+            finally:
+                run('docker', 'rm', '-f', smb)
+            print('PASS: confirmed standalone SMB restart reaches only the allowlisted container')
+
             def change(action, payload, outcome):
                 status, body, _ = request('/api/operations/' + action,
                                           account={'csrf': csrf, 'account': payload})
@@ -251,7 +280,7 @@ def exercise(db, tls, passwords, uid):
             create = {'username': TARGET, 'password': passwords[TARGET]}
             assert request('/api/operations/account-create', account={'csrf': csrf, 'account': create},
                            origin='https://other.invalid')[0] == 403
-            completed = [restarted, change('account-create', create, 'account_created')]
+            completed = [restarted, smb_blocked, smb_restarted, change('account-create', create, 'account_created')]
             target = {'username': TARGET, 'guid': guid(entry(db, TARGET))}
             group = {'guid': guid(entry(db, OFFICE_GROUP)), 'name': OFFICE_GROUP}
             status, html, _ = request('/console/people')
@@ -356,8 +385,8 @@ def prepare(tls):
                 if source.is_file():
                     (overrides / source.name).write_text(
                         source.read_text().replace('/var/lib/smolofis/operations', str(JOURNAL)))
-            (overrides / 'runner-restart-lab.conf').write_text(
-                '[Service]\nEnvironment=SMOLOFIS_RUNNER_RESTART=true\n'
+            (overrides / 'service-restart-lab.conf').write_text(
+                '[Service]\nEnvironment=SMOLOFIS_RUNNER_RESTART=true\nEnvironment=SMOLOFIS_SMB_RESTART=true\n'
             )
         systemctl('daemon-reload')
         start_attempted = True
@@ -377,9 +406,12 @@ def prepare(tls):
 
     journal_file = JOURNAL / 'journal.json'
     journal = json.loads(journal_file.read_text())
-    assert journal['operations'] == [operation for operation in completed if operation['kind'] != 'runner_restart']
+    restart_kinds = ('runner_restart', 'smb_restart')
+    assert journal['operations'] == [operation for operation in completed if operation['kind'] not in restart_kinds]
     runner_journal = json.loads((JOURNAL / 'runner-restarts.json').read_text())
     assert runner_journal['operations'] == [operation for operation in completed if operation['kind'] == 'runner_restart']
+    smb_journal = json.loads((JOURNAL / 'smb-restarts.json').read_text())
+    assert smb_journal['operations'] == [operation for operation in completed if operation['kind'] == 'smb_restart']
     interrupted = dict(added, id=secrets.token_hex(32), outcome=None, transitions=added['transitions'][:2])
     journal['operations'].append(interrupted)
     with journal_file.open('w') as stream:
@@ -408,8 +440,9 @@ def verify(recover):
     older_panel = WORK / 'panel-before-upgrade'
     if older_panel.is_file():
         previous = json.loads(run(str(older_panel), '--operation-list', str(JOURNAL)))['operations']
-        assert [item for item in previous if item['kind'] != 'runner_restart'] == [
-            item for item in after if item['kind'] != 'runner_restart'
+        restart_kinds = ('runner_restart', 'smb_restart')
+        assert [item for item in previous if item['kind'] not in restart_kinds] == [
+            item for item in after if item['kind'] not in restart_kinds
         ]
         print('PASS: the pre-upgrade panel still reads the shared operation journal')
     print('PASS: People results preserved and interrupted membership recovered without replay')

@@ -4,7 +4,11 @@
   const panel = document.querySelector("[data-operations]");
   if (!panel) return;
   const run = panel.querySelector("[data-run-identity]");
-  const restart = panel.querySelector("[data-runner-restart]");
+  const restarts = panel.querySelectorAll("[data-service-restart]");
+  const restartTargets = {
+    "runner-restart": "Restarting the Gitea runner…",
+    "smb-restart": "Restarting standalone SMB…",
+  };
   const refresh = panel.querySelector("[data-refresh-operations]");
   const notice = panel.querySelector("[data-operation-notice]");
   const history = panel.querySelector("[data-operation-history]");
@@ -27,6 +31,9 @@
     runner_restarted: "The runner restarted and its container is running. Check Gitea Actions to verify it can pick up jobs.",
     runner_unavailable: "The runner could not be checked or is in a state that needs manual inspection.",
     runner_maintenance_busy: "A backup or other maintenance is in progress. Check its status before trying again.",
+    smb_restarted: "The standalone SMB container is running. Reconnect from a client to confirm the shares are available.",
+    smb_unavailable: "The standalone SMB container could not be checked or needs manual inspection.",
+    smb_maintenance_busy: "A backup or other maintenance is in progress. Check its status before trying again.",
     interrupted: "The result is unknown. Inspect the affected service before submitting the operation again.",
   };
   let savedOperations = [];
@@ -36,7 +43,7 @@
   let blocked = false;
   function controls() {
     run.disabled = busy || uncertain || !loaded || blocked;
-    if (restart) restart.querySelector("button").disabled = run.disabled;
+    for (const restart of restarts) restart.querySelector("button").disabled = run.disabled;
     refresh.disabled = busy;
     panel.setAttribute("aria-busy", String(busy));
   }
@@ -56,6 +63,7 @@
     shared_folder_access: "Change folder access",
     shared_folder_unshare: "Unshare folder",
     runner_restart: "Restart Gitea runner",
+    smb_restart: "Restart standalone SMB",
   };
   const groupKinds = ["directory_group_add", "directory_group_remove"];
 
@@ -78,7 +86,8 @@
       const summary = element("summary");
       const heading = element("span", undefined, "operation-summary");
       const label = operationLabels[operation.kind];
-      heading.append(element("strong", operation.kind === "runner_restart" ? label : label ? `${label} · ${operation.target}` : "Machine identity check"));
+      const restart = ["runner_restart", "smb_restart"].includes(operation.kind);
+      heading.append(element("strong", restart ? label : label ? `${label} · ${operation.target}` : "Machine identity check"));
       const time = element("time", new Date(last.timestamp_ms).toLocaleString());
       time.dateTime = new Date(last.timestamp_ms).toISOString();
       heading.append(time);
@@ -121,7 +130,7 @@
     busy = true; controls();
     try {
       const data = await request("/api/operations");
-      if (!Array.isArray(data.operations) || data.operations.length > 512 || !data.operations.every(valid)) throw new Error("Operation history could not be read. Ask your server administrator to inspect it.");
+      if (!Array.isArray(data.operations) || data.operations.length > 768 || !data.operations.every(valid)) throw new Error("Operation history could not be read. Ask your server administrator to inspect it.");
       render(data.operations);
       notice.textContent = uncertain ? "History refreshed. Inspect the latest result before reloading this page to submit another operation."
         : blocked ? "An operation is unfinished. Refresh history to see its status. A local administrator can recover interrupted work."
@@ -131,7 +140,7 @@
       notice.textContent = `${error.message} Previously loaded results, if any, are still shown.`;
     } finally { busy = false; controls(); }
   }
-  async function submit(endpoint, input, pending, action) {
+  async function submit(endpoint, input, pending, action, form) {
     if (busy || uncertain || !loaded || blocked) return;
     busy = true; controls();
     notice.textContent = pending;
@@ -146,7 +155,7 @@
       render([...savedOperations.filter(item => item.id !== operation.id), operation]);
       if (operation.outcome === "interrupted") uncertain = true;
       notice.textContent = outcomes[operation.outcome] || "The operation was accepted. Refresh history for its result.";
-      if (action === "restart") restart.reset();
+      form?.reset();
     } catch (error) {
       uncertain = true;
       notice.textContent = `${error.message} The ${action} may have been recorded. Refresh history before trying again.`;
@@ -155,12 +164,15 @@
   run.addEventListener("click", () => {
     submit("/api/operations/identity-check", {}, "Checking the server identity…", "check");
   });
-  restart?.addEventListener("submit", (event) => {
-    event.preventDefault();
-    if (restart.elements.confirm.checked) {
-      submit("/api/operations/runner-restart", { confirm: true }, "Restarting the Gitea runner…", "restart");
-    }
-  });
+  for (const restart of restarts) {
+    restart.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const target = restart.dataset.serviceRestart;
+      if (restart.elements.confirm.checked && Object.hasOwn(restartTargets, target)) {
+        submit(`/api/operations/${target}`, { confirm: true }, restartTargets[target], "restart", restart);
+      }
+    });
+  }
   refresh.addEventListener("click", load);
   load();
 })();

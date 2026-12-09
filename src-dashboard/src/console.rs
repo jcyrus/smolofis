@@ -77,6 +77,7 @@ struct ConsoleTemplate {
     shares: crate::shares::Inventory,
     operation_csrf: String,
     runner_restart: bool,
+    smb_restart: bool,
     page: &'static str,
     title: &'static str,
     description: &'static str,
@@ -215,6 +216,9 @@ async fn page(
         runner_restart: page == "services"
             && directory_enabled
             && crate::admin_worker::runner_restart_enabled(),
+        smb_restart: page == "services"
+            && directory_enabled
+            && crate::admin_worker::smb_restart_enabled(),
         operation_csrf: admin
             .filter(|_| {
                 management.0
