@@ -14,12 +14,32 @@
     share_refused: "The file server refused the change. Refresh to check which folders and groups are available.",
     interrupted: "Result unknown. Refresh the inventory and inspect operation history before submitting again.",
   };
-  buttons.forEach(button => { button.disabled = false; });
+  const feedbackKey = "office-access-saved";
+  try {
+    const account = sessionStorage.getItem(feedbackKey);
+    if (account) {
+      sessionStorage.removeItem(feedbackKey);
+      notice.textContent = `Access saved for ${account}. Reconnect to Office to use the new permissions.`;
+      notice.focus();
+    }
+  } catch { /* Storage is optional. */ }
+  for (const form of forms) {
+    const button = form.querySelector('button[type="submit"]');
+    if (!button) continue;
+    const access = form.querySelector("[data-office-access]");
+    if (access) {
+      const original = access.value;
+      access.addEventListener("change", () => { button.disabled = dispatched || access.value === original; });
+    } else button.disabled = false;
+  }
   let dispatched = false;
 
   for (const form of forms) form.addEventListener("submit", async event => {
     event.preventDefault();
     if (dispatched || !form.reportValidity()) return;
+    const access = form.querySelector("[data-office-access]");
+    const action = access ? (access.value === "edit" ? "grant-write" : "revoke-write") : form.dataset.shareChange;
+    if (action !== form.dataset.shareChange) return;
     const data = new FormData(form);
     const selected = [...form.querySelectorAll("[data-share-group]")];
     const read = selected.filter(input => input.value === "read").map(input => input.dataset.shareGroup);
@@ -41,7 +61,7 @@
         redirect: "error",
         signal: AbortSignal.timeout(45000),
         body: JSON.stringify({ csrf: panel.dataset.csrf, change: {
-          ...(data.has("user") ? {user: data.get("user")} : {}), action: form.dataset.shareChange, name: data.get("name"), revision: panel.dataset.revision, read, write,
+          ...(data.has("user") ? {user: data.get("user")} : {}), action, name: data.get("name"), revision: panel.dataset.revision, read, write,
         } }),
       });
       if ([401, 403].includes(response.status)) {
@@ -55,6 +75,12 @@
       if (!response.ok) throw new Error("Worker unavailable");
       const result = await response.json();
       if (data.has("user") && result.outcome === "share_applied") {
+        try {
+          sessionStorage.setItem(feedbackKey, data.get("user"));
+        } catch {
+          notice.textContent = "Access saved. Refresh this list and reconnect to Office.";
+          return;
+        }
         location.reload();
         return;
       }

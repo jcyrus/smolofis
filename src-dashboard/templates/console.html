@@ -132,22 +132,26 @@
   {% when crate::shares::Inventory::Ready with (snapshot) %}
   {% if let Some(accounts) = snapshot.office.as_ref() %}
   <section class="section share-inventory" data-share-panel data-csrf="{{ operation_csrf }}" data-revision="{{ snapshot.revision.as_deref().unwrap_or_default() }}">
-    <h2>Office</h2>
-    <p>Existing file-sharing accounts can read Office. Changes apply when the person reconnects. Individual files can have additional permissions.</p>
-    <p data-share-notice role="status" tabindex="-1"></p>
-    <a href="/console/shares" data-share-refresh>Refresh access</a>
+    <div class="share-inventory-heading"><h2>Office</h2><a href="/console/shares" data-share-refresh>Refresh access</a></div>
+    <h3>People with access</h3>
+    {% if accounts.is_empty() %}<p>No enabled file-sharing accounts.</p>{% endif %}
     {% for account in accounts %}
-    <form class="share-form" data-share-change="{% if account.direct %}revoke-write{% else %}grant-write{% endif %}">
+    <form class="office-access-row" data-share-change="{% if account.direct %}revoke-write{% else %}grant-write{% endif %}">
       <input type="hidden" name="name" value="office"><input type="hidden" name="user" value="{{ account.name }}">
-      <h3>{{ account.name }}</h3>
-      <p>{% if account.writable && (account.direct || !account.groups.is_empty()) %}Read and write{% else %}Read only{% endif %}{% if account.direct %} · Individual write grant{% endif %}</p>
-      {% if !account.groups.is_empty() %}<p>Group write grants: {{ account.groups.join(", ") }}. Removing an individual grant preserves these groups.</p>{% endif %}
-      {% if !account.writable %}<p>The Office directory’s filesystem permissions block uploads.</p>{% endif %}
-      {% if account.direct || account.writable %}<button type="submit" class="button secondary" disabled>{% if account.direct %}Remove individual write grant{% else %}Grant individual write access{% endif %}</button>{% endif %}
+      <div><strong>{{ account.name }}</strong>
+      {% if !account.writable %}<p>Can view. Folder permissions prevent uploads.</p>{% else if !account.groups.is_empty() %}<p>Can edit through {{ account.groups.join(", ") }}.</p>{% endif %}</div>
+      {% if account.writable && account.groups.is_empty() %}
+      <label class="auth-field"><select aria-label="Office access for {{ account.name }}" data-office-access>
+        <option value="view"{% if !account.direct %} selected{% endif %}>Can view</option>
+        <option value="edit"{% if account.direct %} selected{% endif %}>Can edit</option>
+      </select></label>
+      <button type="submit" class="button secondary" disabled>Save</button>
+      {% else if account.direct %}<button type="submit" class="button secondary" disabled>Remove individual grant</button>{% else if account.writable %}<button type="submit" class="button secondary" disabled>Allow editing independently</button>{% endif %}
     </form>
     {% endfor %}
-    <p>Public allows guest downloads. Guests cannot upload.</p>
+    <p data-share-notice role="status" tabindex="-1"></p>
   </section>
+  <section class="section"><h2>Public</h2><p>Guests can view and download files.</p></section>
   {% else %}
   <section class="section share-inventory" aria-labelledby="managed-folders"{% if share_writes %} data-share-panel data-csrf="{{ operation_csrf }}" data-revision="{{ snapshot.revision.as_deref().unwrap_or_default() }}"{% endif %}>
     <div class="share-inventory-heading">
