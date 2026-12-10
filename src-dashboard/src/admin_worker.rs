@@ -78,6 +78,10 @@ pub(crate) fn smb_restart_enabled() -> bool {
     std::env::var("SMOLOFIS_SMB_RESTART").as_deref() == Ok("true")
 }
 
+pub(crate) fn app_restarts_enabled() -> bool {
+    std::env::var("SMOLOFIS_APP_RESTARTS").as_deref() == Ok("true")
+}
+
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Operation {
@@ -85,6 +89,8 @@ pub(crate) enum Operation {
     IdentityCheck,
     RunnerRestart,
     SmbRestart,
+    GiteaRestart,
+    CoolifyRestart,
     AccountCreate,
     AccountReset,
     AccountDisable,
@@ -148,6 +154,8 @@ fn request(frame: &[u8]) -> Result<Request, &'static str> {
         Operation::IdentityCheck
         | Operation::RunnerRestart
         | Operation::SmbRestart
+        | Operation::GiteaRestart
+        | Operation::CoolifyRestart
         | Operation::JobList
         | Operation::ShareInventory
         | Operation::ShareChange
@@ -231,6 +239,10 @@ async fn dispatch(
     };
     if (matches!(request.operation, Operation::RunnerRestart) && !runner_restart_enabled())
         || (matches!(request.operation, Operation::SmbRestart) && !smb_restart_enabled())
+        || (matches!(
+            request.operation,
+            Operation::GiteaRestart | Operation::CoolifyRestart
+        ) && !app_restarts_enabled())
     {
         return response("operations_disabled", None);
     }
@@ -262,18 +274,20 @@ async fn dispatch(
         // blocking journal commit is still running.
         let _permit = permit;
         match request.operation {
-            Operation::RunnerRestart | Operation::SmbRestart => {
-                crate::operations::worker_restart_service(
-                    &base,
-                    request.actor_guid.as_deref().expect("validated actor"),
-                    uid,
-                    if matches!(request.operation, Operation::RunnerRestart) {
-                        &crate::operations::RUNNER_RESTART
-                    } else {
-                        &crate::operations::SMB_RESTART
-                    },
-                )
-            }
+            Operation::RunnerRestart
+            | Operation::SmbRestart
+            | Operation::GiteaRestart
+            | Operation::CoolifyRestart => crate::operations::worker_restart_service(
+                &base,
+                request.actor_guid.as_deref().expect("validated actor"),
+                uid,
+                match request.operation {
+                    Operation::RunnerRestart => &crate::operations::RUNNER_RESTART,
+                    Operation::SmbRestart => &crate::operations::SMB_RESTART,
+                    Operation::GiteaRestart => &crate::operations::GITEA_RESTART,
+                    _ => &crate::operations::COOLIFY_RESTART,
+                },
+            ),
             Operation::IdentityCheck
             | Operation::AccountCreate
             | Operation::AccountReset
@@ -417,7 +431,11 @@ pub async fn serve_configured(
             let _permit = permit;
             // Never log request bodies, credentials, or malformed input.
             match tokio::time::timeout(
-                if crate::shares::enabled() || runner_restart_enabled() || smb_restart_enabled() {
+                if crate::shares::enabled()
+                    || runner_restart_enabled()
+                    || smb_restart_enabled()
+                    || app_restarts_enabled()
+                {
                     SHARE_TIMEOUT
                 } else if directory_writes_enabled() {
                     WRITE_TIMEOUT
@@ -476,6 +494,8 @@ async fn send(
             | Operation::ShareInventory
             | Operation::RunnerRestart
             | Operation::SmbRestart
+            | Operation::GiteaRestart
+            | Operation::CoolifyRestart
     ) {
         SHARE_TIMEOUT
     } else if is_write {
@@ -649,7 +669,12 @@ mod tests {
 
     #[test]
     fn service_restart_rejects_caller_supplied_targets_and_options() {
-        for operation in ["runner_restart", "smb_restart"] {
+        for operation in [
+            "runner_restart",
+            "smb_restart",
+            "gitea_restart",
+            "coolify_restart",
+        ] {
             let input = serde_json::json!({"version": 1, "operation": operation, "actor_guid": "07".repeat(16)});
             assert!(request(&serde_json::to_vec(&input).unwrap()).is_ok());
             for field in ["target", "unit", "command", "operation_id"] {
