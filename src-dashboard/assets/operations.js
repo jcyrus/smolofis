@@ -8,6 +8,8 @@
   const restartTargets = {
     "runner-restart": "Restarting the Gitea runner…",
     "smb-restart": "Restarting standalone SMB…",
+    "gitea-restart": "Restarting Gitea…",
+    "coolify-restart": "Restarting Coolify…",
   };
   const refresh = panel.querySelector("[data-refresh-operations]");
   const notice = panel.querySelector("[data-operation-notice]");
@@ -34,6 +36,9 @@
     smb_restarted: "The standalone SMB container is running. Reconnect from a client to confirm the shares are available.",
     smb_unavailable: "The standalone SMB container could not be checked or needs manual inspection.",
     smb_maintenance_busy: "A backup or other maintenance is in progress. Check its status before trying again.",
+    application_restarted: "The application container is running. Check Service Health before resuming work.",
+    application_unavailable: "The application container could not be checked or needs manual inspection.",
+    application_maintenance_busy: "A backup or other maintenance is in progress. Check its status before trying again.",
     interrupted: "The result is unknown. Inspect the affected service before submitting the operation again.",
   };
   let savedOperations = [];
@@ -64,6 +69,8 @@
     shared_folder_unshare: "Unshare folder",
     runner_restart: "Restart Gitea runner",
     smb_restart: "Restart standalone SMB",
+    gitea_restart: "Restart Gitea",
+    coolify_restart: "Restart Coolify",
   };
   const groupKinds = ["directory_group_add", "directory_group_remove"];
 
@@ -86,7 +93,7 @@
       const summary = element("summary");
       const heading = element("span", undefined, "operation-summary");
       const label = operationLabels[operation.kind];
-      const restart = ["runner_restart", "smb_restart"].includes(operation.kind);
+      const restart = Object.hasOwn(restartTargets, operation.kind.replaceAll("_", "-"));
       heading.append(element("strong", restart ? label : label ? `${label} · ${operation.target}` : "Machine identity check"));
       const time = element("time", new Date(last.timestamp_ms).toLocaleString());
       time.dateTime = new Date(last.timestamp_ms).toISOString();
@@ -130,7 +137,7 @@
     busy = true; controls();
     try {
       const data = await request("/api/operations");
-      if (!Array.isArray(data.operations) || data.operations.length > 768 || !data.operations.every(valid)) throw new Error("Operation history could not be read. Ask your server administrator to inspect it.");
+      if (!Array.isArray(data.operations) || data.operations.length > 1024 || !data.operations.every(valid)) throw new Error("Operation history could not be read. Ask your server administrator to inspect it.");
       render(data.operations);
       notice.textContent = uncertain ? "History refreshed. Inspect the latest result before reloading this page to submit another operation."
         : blocked ? "An operation is unfinished. Refresh history to see its status. A local administrator can recover interrupted work."

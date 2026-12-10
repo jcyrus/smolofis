@@ -186,6 +186,8 @@ def exercise(db, tls, passwords, uid):
             status, html, _ = request('/console/services')
             assert status == 200 and b'data-office-service="runner"' in html
             assert b'data-service-restart="smb-restart"' in html
+            assert b'data-service-restart="gitea-restart"' in html
+            assert b'data-service-restart="coolify-restart"' in html
             service_health = '/api/console/service-health'
             # The fixture pauses app containers to leave resources for Samba.
             # Sample the paused runner while the authenticated console is up.
@@ -260,6 +262,35 @@ def exercise(db, tls, passwords, uid):
                 run('docker', 'rm', '-f', smb)
             print('PASS: confirmed standalone SMB restart reaches only the allowlisted container')
 
+            application_restarts = []
+            applications = ('gitea', 'gitea-runner', 'coolify', 'coolify-db', 'coolify-redis')
+
+            def start_times():
+                return {name: run('docker', 'inspect', '--format', '{{.State.StartedAt}}', f'smolofis-{name}')
+                        for name in applications}
+
+            for app, dependencies in [('gitea', ()), ('coolify', ('coolify-db', 'coolify-redis'))]:
+                route = f'/api/operations/{app}-restart'
+                assert request(route, account={'csrf': csrf, 'confirm': False})[0] == 400
+                assert request(route, account={'csrf': 'invalid', 'confirm': True})[0] == 403
+                assert request(route, account={'csrf': csrf, 'confirm': True, 'target': runner})[0] == 422
+                with ExitStack() as pause_again:
+                    for name in (*dependencies, app):
+                        container = 'smolofis-' + name
+                        assert change_pause('unpause', container)
+                        pause_again.callback(change_pause, 'pause', container)
+                    before = start_times()
+                    status, body, _ = request(route, account={'csrf': csrf, 'confirm': True})
+                    assert status == 201
+                    result = json.loads(body)
+                    assert result['kind'] == f'{app}_restart' and result['actor_guid'] == actor
+                    assert result['target'] == app and result['outcome'] == 'application_restarted'
+                    assert result['transitions'][-1]['phase'] == 'succeeded'
+                    after = start_times()
+                    assert {name for name in applications if before[name] != after[name]} == {app}
+                    application_restarts.append(result)
+            print('PASS: confirmed application restarts reach only the Gitea and Coolify containers')
+
             def change(action, payload, outcome):
                 status, body, _ = request('/api/operations/' + action,
                                           account={'csrf': csrf, 'account': payload})
@@ -280,7 +311,8 @@ def exercise(db, tls, passwords, uid):
             create = {'username': TARGET, 'password': passwords[TARGET]}
             assert request('/api/operations/account-create', account={'csrf': csrf, 'account': create},
                            origin='https://other.invalid')[0] == 403
-            completed = [restarted, smb_blocked, smb_restarted, change('account-create', create, 'account_created')]
+            completed = [restarted, smb_blocked, smb_restarted, *application_restarts,
+                         change('account-create', create, 'account_created')]
             target = {'username': TARGET, 'guid': guid(entry(db, TARGET))}
             group = {'guid': guid(entry(db, OFFICE_GROUP)), 'name': OFFICE_GROUP}
             status, html, _ = request('/console/people')
@@ -387,6 +419,7 @@ def prepare(tls):
                         source.read_text().replace('/var/lib/smolofis/operations', str(JOURNAL)))
             (overrides / 'service-restart-lab.conf').write_text(
                 '[Service]\nEnvironment=SMOLOFIS_RUNNER_RESTART=true\nEnvironment=SMOLOFIS_SMB_RESTART=true\n'
+                'Environment=SMOLOFIS_APP_RESTARTS=true\n'
             )
         systemctl('daemon-reload')
         start_attempted = True
@@ -406,12 +439,14 @@ def prepare(tls):
 
     journal_file = JOURNAL / 'journal.json'
     journal = json.loads(journal_file.read_text())
-    restart_kinds = ('runner_restart', 'smb_restart')
+    restart_kinds = ('runner_restart', 'smb_restart', 'gitea_restart', 'coolify_restart')
     assert journal['operations'] == [operation for operation in completed if operation['kind'] not in restart_kinds]
     runner_journal = json.loads((JOURNAL / 'runner-restarts.json').read_text())
     assert runner_journal['operations'] == [operation for operation in completed if operation['kind'] == 'runner_restart']
     smb_journal = json.loads((JOURNAL / 'smb-restarts.json').read_text())
     assert smb_journal['operations'] == [operation for operation in completed if operation['kind'] == 'smb_restart']
+    apps = json.loads((JOURNAL / 'application-restarts.json').read_text())
+    assert apps['operations'] == [op for op in completed if op['kind'] in ('gitea_restart', 'coolify_restart')]
     interrupted = dict(added, id=secrets.token_hex(32), outcome=None, transitions=added['transitions'][:2])
     journal['operations'].append(interrupted)
     with journal_file.open('w') as stream:
@@ -440,7 +475,7 @@ def verify(recover):
     older_panel = WORK / 'panel-before-upgrade'
     if older_panel.is_file():
         previous = json.loads(run(str(older_panel), '--operation-list', str(JOURNAL)))['operations']
-        restart_kinds = ('runner_restart', 'smb_restart')
+        restart_kinds = ('runner_restart', 'smb_restart', 'gitea_restart', 'coolify_restart')
         assert [item for item in previous if item['kind'] not in restart_kinds] == [
             item for item in after if item['kind'] not in restart_kinds
         ]

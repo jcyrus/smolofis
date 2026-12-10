@@ -160,6 +160,12 @@ See [prototype protocol](identity-prototype.md).
     with `SMOLOFIS_SMB_RESTART=true` in both the enrolled console and the
     administration worker. A successful operation checks that Docker reports
     the container running. Share access is a separate client check.
+  - The application restart preview targets Gitea and Coolify separately and
+    requires confirmation of each operation's impact. Both controls are opt-in
+    via `SMOLOFIS_APP_RESTARTS=true` in the enrolled console and worker. They
+    use the same backup and infrastructure lock and record results in
+    `application-restarts.json`. The result confirms Docker container state.
+    Service Health reports application readiness separately.
   - A lab-only Gitea runner restart requires administrator confirmation and
     shares the backup and infrastructure maintenance lock. The operation
     journal records the actor and the result of checking the container after

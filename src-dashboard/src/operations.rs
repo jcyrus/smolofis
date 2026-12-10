@@ -15,7 +15,13 @@ const MAX_OPERATIONS: usize = 256;
 const LEGACY_JOURNAL: &str = "journal.json";
 const RUNNER_JOURNAL: &str = "runner-restarts.json";
 const SMB_JOURNAL: &str = "smb-restarts.json";
-const JOURNAL_FILES: [&str; 3] = [LEGACY_JOURNAL, RUNNER_JOURNAL, SMB_JOURNAL];
+const APP_RESTART_JOURNAL: &str = "application-restarts.json";
+const JOURNAL_FILES: [&str; 4] = [
+    LEGACY_JOURNAL,
+    RUNNER_JOURNAL,
+    SMB_JOURNAL,
+    APP_RESTART_JOURNAL,
+];
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -33,6 +39,8 @@ enum Kind {
     MachineIdentityCheck,
     RunnerRestart,
     SmbRestart,
+    GiteaRestart,
+    CoolifyRestart,
     DirectoryAccountCreate,
     DirectoryAccountReset,
     DirectoryAccountDisable,
@@ -48,6 +56,7 @@ impl Kind {
         match self {
             Self::RunnerRestart => RUNNER_JOURNAL,
             Self::SmbRestart => SMB_JOURNAL,
+            Self::GiteaRestart | Self::CoolifyRestart => APP_RESTART_JOURNAL,
             _ => LEGACY_JOURNAL,
         }
     }
@@ -76,6 +85,9 @@ enum Outcome {
     SmbRestarted,
     SmbUnavailable,
     SmbMaintenanceBusy,
+    ApplicationRestarted,
+    ApplicationUnavailable,
+    ApplicationMaintenanceBusy,
     Interrupted,
 }
 
@@ -161,14 +173,18 @@ impl Operation {
         anyhow::ensure!(
             match self.kind {
                 Kind::MachineIdentityCheck => self.target.is_none() && self.target_guid.is_none(),
-                Kind::RunnerRestart | Kind::SmbRestart => {
+                Kind::RunnerRestart
+                | Kind::SmbRestart
+                | Kind::GiteaRestart
+                | Kind::CoolifyRestart => {
                     self.actor_guid.is_some()
                         && self.target_guid.is_none()
                         && self.target.as_deref()
-                            == Some(if self.kind == Kind::RunnerRestart {
-                                "runner"
-                            } else {
-                                "smb"
+                            == Some(match self.kind {
+                                Kind::RunnerRestart => RUNNER_RESTART.target,
+                                Kind::SmbRestart => SMB_RESTART.target,
+                                Kind::GiteaRestart => GITEA_RESTART.target,
+                                _ => COOLIFY_RESTART.target,
                             })
                 }
                 Kind::SharedFolderCreate | Kind::SharedFolderAccess | Kind::SharedFolderUnshare =>
@@ -232,6 +248,16 @@ impl Operation {
                         Kind::SmbRestart,
                         Phase::Failed,
                         Some(Outcome::SmbUnavailable | Outcome::SmbMaintenanceBusy)
+                    )
+                    | (
+                        Kind::GiteaRestart | Kind::CoolifyRestart,
+                        Phase::Succeeded,
+                        Some(Outcome::ApplicationRestarted)
+                    )
+                    | (
+                        Kind::GiteaRestart | Kind::CoolifyRestart,
+                        Phase::Failed,
+                        Some(Outcome::ApplicationUnavailable | Outcome::ApplicationMaintenanceBusy)
                     )
                     | (
                         Kind::DirectoryAccountCreate,
@@ -444,7 +470,7 @@ impl Store {
                 .all(|operation| operation.kind.journal() == LEGACY_JOURNAL),
             "service restart in the legacy journal"
         );
-        for name in [RUNNER_JOURNAL, SMB_JOURNAL] {
+        for name in JOURNAL_FILES.into_iter().skip(1) {
             match Self::read_journal(base, name, uid) {
                 Ok(restarts) => {
                     anyhow::ensure!(
@@ -525,15 +551,21 @@ impl Store {
     }
 
     fn ordered_journal(mut self) -> Journal {
-        let (smb, others): (Vec<_>, Vec<_>) = self
+        let (application, others): (Vec<_>, Vec<_>) = self
             .journal
             .operations
+            .into_iter()
+            .partition(|op| op.kind.journal() == APP_RESTART_JOURNAL);
+        let (smb, others): (Vec<_>, Vec<_>) = others
             .into_iter()
             .partition(|op| op.kind == Kind::SmbRestart);
         let (runner, legacy): (Vec<_>, Vec<_>) = others
             .into_iter()
             .partition(|operation| operation.kind == Kind::RunnerRestart);
-        self.journal.operations = merge_operation_order(merge_operation_order(legacy, runner), smb);
+        self.journal.operations = merge_operation_order(
+            merge_operation_order(merge_operation_order(legacy, runner), smb),
+            application,
+        );
         self.journal
     }
 
@@ -889,6 +921,22 @@ pub(crate) const SMB_RESTART: RestartTarget = RestartTarget {
     maintenance_busy: Outcome::SmbMaintenanceBusy,
 };
 
+pub(crate) const GITEA_RESTART: RestartTarget = RestartTarget {
+    kind: Kind::GiteaRestart,
+    target: "gitea",
+    container: "smolofis-gitea",
+    restarted: Outcome::ApplicationRestarted,
+    unavailable: Outcome::ApplicationUnavailable,
+    maintenance_busy: Outcome::ApplicationMaintenanceBusy,
+};
+
+pub(crate) const COOLIFY_RESTART: RestartTarget = RestartTarget {
+    kind: Kind::CoolifyRestart,
+    target: "coolify",
+    container: "smolofis-coolify",
+    ..GITEA_RESTART
+};
+
 pub(crate) fn worker_restart_service(
     base: &Path,
     actor: &str,
@@ -911,7 +959,7 @@ pub(crate) fn worker_restart_service(
         |args| restart_command(target, args),
     );
     let phase = match outcome {
-        Outcome::RunnerRestarted | Outcome::SmbRestarted => Phase::Succeeded,
+        matched if matched == target.restarted => Phase::Succeeded,
         Outcome::Interrupted => Phase::Unknown,
         _ => Phase::Failed,
     };
@@ -1308,6 +1356,56 @@ mod tests {
         );
         assert_eq!(fs::read(base.join(LEGACY_JOURNAL)).unwrap(), legacy);
         assert_eq!(fs::read(base.join(RUNNER_JOURNAL)).unwrap(), runner_bytes);
+    }
+
+    #[test]
+    fn application_restarts_keep_the_smb_journal_readable() {
+        let (fixture, uid) = fixture();
+        let base = &fixture.0;
+        let mut store = Store::open_checked(base, uid).unwrap();
+        let actor = "ab".repeat(16);
+        let smb = store
+            .enqueue_as(
+                Some((&actor, 65534)),
+                Kind::SmbRestart,
+                Some("smb"),
+                None,
+                None,
+            )
+            .unwrap();
+        store.advance(&smb, Phase::Running, None).unwrap();
+        store
+            .advance(&smb, Phase::Succeeded, Some(Outcome::SmbRestarted))
+            .unwrap();
+        let smb_bytes = fs::read(base.join(SMB_JOURNAL)).unwrap();
+        for target in [&GITEA_RESTART, &COOLIFY_RESTART] {
+            let op = store
+                .enqueue_as(
+                    Some((&actor, 65534)),
+                    target.kind,
+                    Some(target.target),
+                    None,
+                    None,
+                )
+                .unwrap();
+            store.advance(&op, Phase::Running, None).unwrap();
+            assert!(store
+                .advance(&op, Phase::Succeeded, Some(Outcome::SmbRestarted))
+                .is_err());
+            store
+                .advance(&op, Phase::Succeeded, Some(Outcome::ApplicationRestarted))
+                .unwrap();
+        }
+        drop(store);
+        assert_eq!(fs::read(base.join(SMB_JOURNAL)).unwrap(), smb_bytes);
+        assert_eq!(
+            Store::open_checked(base, uid)
+                .unwrap()
+                .journal
+                .operations
+                .len(),
+            3
+        );
     }
 
     #[test]

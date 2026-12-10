@@ -78,6 +78,7 @@ struct ConsoleTemplate {
     operation_csrf: String,
     runner_restart: bool,
     smb_restart: bool,
+    app_restarts: bool,
     page: &'static str,
     title: &'static str,
     description: &'static str,
@@ -219,6 +220,9 @@ async fn page(
         smb_restart: page == "services"
             && directory_enabled
             && crate::admin_worker::smb_restart_enabled(),
+        app_restarts: page == "services"
+            && directory_enabled
+            && crate::admin_worker::app_restarts_enabled(),
         operation_csrf: admin
             .filter(|_| {
                 management.0

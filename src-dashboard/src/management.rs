@@ -15,20 +15,37 @@ use serde::Deserialize;
 use std::sync::Arc;
 
 pub(crate) fn routes(directory_writes: bool) -> Router<Arc<AppState>> {
-    let router = Router::new()
+    let mut router = Router::new()
         .route("/api/operations", get(list))
         .route("/api/operations/{operation_id}", get(status))
         .route("/api/operations/identity-check", post(identity_check));
-    let router = if admin_worker::runner_restart_enabled() {
-        router.route("/api/operations/runner-restart", post(runner_restart))
-    } else {
-        router
-    };
-    let router = if admin_worker::smb_restart_enabled() {
-        router.route("/api/operations/smb-restart", post(smb_restart))
-    } else {
-        router
-    };
+    let apps = admin_worker::app_restarts_enabled();
+    for (enabled, path, operation) in [
+        (
+            admin_worker::runner_restart_enabled(),
+            "/api/operations/runner-restart",
+            Operation::RunnerRestart,
+        ),
+        (
+            admin_worker::smb_restart_enabled(),
+            "/api/operations/smb-restart",
+            Operation::SmbRestart,
+        ),
+        (
+            apps,
+            "/api/operations/gitea-restart",
+            Operation::GiteaRestart,
+        ),
+        (
+            apps,
+            "/api/operations/coolify-restart",
+            Operation::CoolifyRestart,
+        ),
+    ] {
+        if enabled {
+            router = router.route(path, post(restart).layer(Extension(operation)));
+        }
+    }
     let router = if directory_writes {
         router
             .route("/api/operations/account-create", post(account_create))
@@ -125,32 +142,14 @@ struct RestartInput {
     confirm: bool,
 }
 
-async fn runner_restart(
-    Extension(auth): Extension<Arc<Auth>>,
-    Extension(admin): Extension<VerifiedAdmin>,
-    headers: HeaderMap,
-    Json(input): Json<RestartInput>,
-) -> Response {
-    restart(Operation::RunnerRestart, &auth, admin, &headers, input).await
-}
-
-async fn smb_restart(
-    Extension(auth): Extension<Arc<Auth>>,
-    Extension(admin): Extension<VerifiedAdmin>,
-    headers: HeaderMap,
-    Json(input): Json<RestartInput>,
-) -> Response {
-    restart(Operation::SmbRestart, &auth, admin, &headers, input).await
-}
-
 async fn restart(
-    operation: Operation,
-    auth: &Auth,
-    admin: VerifiedAdmin,
-    headers: &HeaderMap,
-    input: RestartInput,
+    Extension(operation): Extension<Operation>,
+    Extension(auth): Extension<Arc<Auth>>,
+    Extension(admin): Extension<VerifiedAdmin>,
+    headers: HeaderMap,
+    Json(input): Json<RestartInput>,
 ) -> Response {
-    if let Err(status) = auth.authorize_operation(headers, &admin, &input.csrf) {
+    if let Err(status) = auth.authorize_operation(&headers, &admin, &input.csrf) {
         return status.into_response();
     }
     if !input.confirm {
