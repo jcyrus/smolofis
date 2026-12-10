@@ -340,6 +340,7 @@ install -o root -g root -m 0644 "${SCRIPT_DIR}/directory/bootstrap.py" \
     "${ROOTFS}/usr/local/lib/smolofis/directory-bootstrap.py"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/console-autostart.py" \
     "${ROOTFS}/usr/local/lib/smolofis/console-autostart.py"
+install -o root -g root -m 0644 "${SCRIPT_DIR}/shares/standalone.py" "${ROOTFS}/usr/local/lib/smolofis/standalone.py"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/shares/member.py" \
     "${ROOTFS}/usr/local/lib/smolofis/shared-folders-member.py"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/directory/offboarding.py" \

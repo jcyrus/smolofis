@@ -16,11 +16,13 @@ const LEGACY_JOURNAL: &str = "journal.json";
 const RUNNER_JOURNAL: &str = "runner-restarts.json";
 const SMB_JOURNAL: &str = "smb-restarts.json";
 const APP_RESTART_JOURNAL: &str = "application-restarts.json";
-const JOURNAL_FILES: [&str; 4] = [
+const OFFICE_JOURNAL: &str = "office-permissions.json";
+const JOURNAL_FILES: [&str; 5] = [
     LEGACY_JOURNAL,
     RUNNER_JOURNAL,
     SMB_JOURNAL,
     APP_RESTART_JOURNAL,
+    OFFICE_JOURNAL,
 ];
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -48,6 +50,8 @@ enum Kind {
     DirectoryGroupRemove,
     SharedFolderCreate,
     SharedFolderAccess,
+    OfficeGrantWrite,
+    OfficeRevokeWrite,
     SharedFolderUnshare,
 }
 
@@ -57,6 +61,7 @@ impl Kind {
             Self::RunnerRestart => RUNNER_JOURNAL,
             Self::SmbRestart => SMB_JOURNAL,
             Self::GiteaRestart | Self::CoolifyRestart => APP_RESTART_JOURNAL,
+            Self::OfficeGrantWrite | Self::OfficeRevokeWrite => OFFICE_JOURNAL,
             _ => LEGACY_JOURNAL,
         }
     }
@@ -79,6 +84,8 @@ enum Outcome {
     ShareApplied,
     ShareStale,
     ShareRefused,
+    ShareRestored,
+    ShareBusy,
     RunnerRestarted,
     RunnerUnavailable,
     RunnerMaintenanceBusy,
@@ -187,6 +194,13 @@ impl Operation {
                                 _ => COOLIFY_RESTART.target,
                             })
                 }
+                Kind::OfficeGrantWrite | Kind::OfficeRevokeWrite =>
+                    self.actor_guid.is_some()
+                        && self.target_guid.is_none()
+                        && self
+                            .target
+                            .as_deref()
+                            .is_some_and(crate::shares::valid_account),
                 Kind::SharedFolderCreate | Kind::SharedFolderAccess | Kind::SharedFolderUnshare =>
                     self.actor_guid.is_some()
                         && self.target_guid.is_none()
@@ -306,6 +320,8 @@ impl Operation {
                     )
                     | (
                         Kind::SharedFolderCreate
+                            | Kind::OfficeGrantWrite
+                            | Kind::OfficeRevokeWrite
                             | Kind::SharedFolderAccess
                             | Kind::SharedFolderUnshare,
                         Phase::Succeeded,
@@ -313,10 +329,17 @@ impl Operation {
                     )
                     | (
                         Kind::SharedFolderCreate
+                            | Kind::OfficeGrantWrite
+                            | Kind::OfficeRevokeWrite
                             | Kind::SharedFolderAccess
                             | Kind::SharedFolderUnshare,
                         Phase::Failed,
                         Some(Outcome::ShareStale | Outcome::ShareRefused)
+                    )
+                    | (
+                        Kind::OfficeGrantWrite | Kind::OfficeRevokeWrite,
+                        Phase::Failed,
+                        Some(Outcome::ShareRestored | Outcome::ShareBusy)
                     )
                     | (_, Phase::Unknown, Some(Outcome::Interrupted))
             ),
@@ -551,21 +574,15 @@ impl Store {
     }
 
     fn ordered_journal(mut self) -> Journal {
-        let (application, others): (Vec<_>, Vec<_>) = self
-            .journal
-            .operations
-            .into_iter()
-            .partition(|op| op.kind.journal() == APP_RESTART_JOURNAL);
-        let (smb, others): (Vec<_>, Vec<_>) = others
-            .into_iter()
-            .partition(|op| op.kind == Kind::SmbRestart);
-        let (runner, legacy): (Vec<_>, Vec<_>) = others
-            .into_iter()
-            .partition(|operation| operation.kind == Kind::RunnerRestart);
-        self.journal.operations = merge_operation_order(
-            merge_operation_order(merge_operation_order(legacy, runner), smb),
-            application,
-        );
+        let mut remaining = std::mem::take(&mut self.journal.operations);
+        for name in JOURNAL_FILES {
+            let (entries, rest) = remaining
+                .into_iter()
+                .partition(|op| op.kind.journal() == name);
+            self.journal.operations =
+                merge_operation_order(std::mem::take(&mut self.journal.operations), entries);
+            remaining = rest;
+        }
         self.journal
     }
 
@@ -868,12 +885,22 @@ pub(crate) fn worker_share(
     let kind = match change.action {
         Action::Create => Kind::SharedFolderCreate,
         Action::SetAccess => Kind::SharedFolderAccess,
+        Action::GrantWrite => Kind::OfficeGrantWrite,
+        Action::RevokeWrite => Kind::OfficeRevokeWrite,
         Action::Unshare => Kind::SharedFolderUnshare,
     };
-    let id = store.enqueue_as(Some((actor, uid)), kind, Some(&change.name), None, None)?;
+    let id = store.enqueue_as(
+        Some((actor, uid)),
+        kind,
+        Some(change.user.as_deref().unwrap_or(&change.name)),
+        None,
+        None,
+    )?;
     store.advance(&id, Phase::Running, None)?;
     let (phase, outcome) = match crate::shares::worker_change(change) {
         Ok(Receipt::Applied) => (Phase::Succeeded, Outcome::ShareApplied),
+        Ok(Receipt::Busy) => (Phase::Failed, Outcome::ShareBusy),
+        Ok(Receipt::Restored) => (Phase::Failed, Outcome::ShareRestored),
         Ok(Receipt::Stale) => (Phase::Failed, Outcome::ShareStale),
         Ok(Receipt::Refused) => (Phase::Failed, Outcome::ShareRefused),
         Err(_) => (Phase::Unknown, Outcome::Interrupted),

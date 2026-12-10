@@ -361,3 +361,28 @@ non-root denial and unchanged protected input inventories. Native evidence is
 
 Main CI for dev.94 passed the BIOS/UEFI installed-image workflow, including the
 packaged preflight check after signed upgrade and fallback.
+
+### Standalone Office permissions
+
+On an appliance with a standalone file server, enable the journal and install
+the two optional `office-permissions.conf` drop-ins from `config/systemd`
+for the worker and private console. Restart those two units during setup.
+The console administrator signs in through the directory. The Office account
+list comes from the standalone container's Samba password database.
+
+This mode selects the local standalone backend for Shared Folders. It expects
+the existing `smolofis-standalone-smb` container to bind mount the configuration
+directory at `/config` or `/etc/samba`, and to load its `smb.conf` by default.
+Office must be a read-only-by-default share at `/shares/office` admitting all
+enabled standalone file-sharing users. Its write list can contain individual
+Unix names and `@group` entries. Public must allow guest reads at
+`/shares/public`. The worker checks supported settings before editing Office.
+It preserves group grants and checks access to the Office directory under the
+effective Unix identity. Child files can have more restrictive ACLs.
+
+Open **Shared Folders → Office**, find the account and grant or remove its
+individual write access. Reconnect the SMB client to use the new permissions.
+Service Health's recent operations show the administrator ID, account, action,
+and result. After an unknown result, refresh Office and inspect the operation
+before retrying. If the inventory is unavailable, check the container, its
+configuration mount, the maintenance lock, and the policy above.

@@ -130,6 +130,25 @@
   {% else if page == "shares" %}
   {% match shares %}
   {% when crate::shares::Inventory::Ready with (snapshot) %}
+  {% if let Some(accounts) = snapshot.office.as_ref() %}
+  <section class="section share-inventory" data-share-panel data-csrf="{{ operation_csrf }}" data-revision="{{ snapshot.revision.as_deref().unwrap_or_default() }}">
+    <h2>Office</h2>
+    <p>Existing file-sharing accounts can read Office. Changes apply when the person reconnects. Individual files can have additional permissions.</p>
+    <p data-share-notice role="status" tabindex="-1"></p>
+    <a href="/console/shares" data-share-refresh>Refresh access</a>
+    {% for account in accounts %}
+    <form class="share-form" data-share-change="{% if account.direct %}revoke-write{% else %}grant-write{% endif %}">
+      <input type="hidden" name="name" value="office"><input type="hidden" name="user" value="{{ account.name }}">
+      <h3>{{ account.name }}</h3>
+      <p>{% if account.writable && (account.direct || !account.groups.is_empty()) %}Read and write{% else %}Read only{% endif %}{% if account.direct %} · Individual write grant{% endif %}</p>
+      {% if !account.groups.is_empty() %}<p>Group write grants: {{ account.groups.join(", ") }}. Removing an individual grant preserves these groups.</p>{% endif %}
+      {% if !account.writable %}<p>The Office directory’s filesystem permissions block uploads.</p>{% endif %}
+      {% if account.direct || account.writable %}<button type="submit" class="button secondary" disabled>{% if account.direct %}Remove individual write grant{% else %}Grant individual write access{% endif %}</button>{% endif %}
+    </form>
+    {% endfor %}
+    <p>Public allows guest downloads. Guests cannot upload.</p>
+  </section>
+  {% else %}
   <section class="section share-inventory" aria-labelledby="managed-folders"{% if share_writes %} data-share-panel data-csrf="{{ operation_csrf }}" data-revision="{{ snapshot.revision.as_deref().unwrap_or_default() }}"{% endif %}>
     <div class="share-inventory-heading">
       <div><h2 id="managed-folders">Managed folders</h2><p>{{ snapshot.updated() }}</p></div>
@@ -215,6 +234,7 @@
     </div>
     {% endif %}
   </section>
+  {% endif %}
   {% when crate::shares::Inventory::Unavailable %}
   <section class="setup-state" aria-labelledby="share-setup"><h2 id="share-setup">Folder inventory unavailable</h2>{% if share_writes %}<p>Check that the file server and management connection are available.</p><a class="button secondary" href="/console/shares">Refresh folders</a>{% else %}<p>Publish a fresh inventory from the Samba file server.</p>{% endif %}</section>
   {% when crate::shares::Inventory::Disconnected %}

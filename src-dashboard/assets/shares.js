@@ -3,12 +3,14 @@
   const panel = document.querySelector("[data-share-panel]");
   if (!panel) return;
   const forms = [...panel.querySelectorAll("[data-share-change]")];
-  const buttons = forms.map(form => form.querySelector('button[type="submit"]'));
+  const buttons = forms.map(form => form.querySelector('button[type="submit"]')).filter(Boolean);
   const notice = panel.querySelector("[data-share-notice]");
   const refresh = panel.querySelector("[data-share-refresh]");
   const outcomes = {
     share_applied: "Change applied. Refresh to see the file server’s current settings.",
     share_stale: "The file server changed after this page loaded. Refresh before editing.",
+    share_busy: "Maintenance is in progress. Your change was not applied. Refresh and retry when maintenance finishes.",
+    share_restored: "Samba could not apply the change. The previous settings were restored. Refresh before retrying.",
     share_refused: "The file server refused the change. Refresh to check which folders and groups are available.",
     interrupted: "Result unknown. Refresh the inventory and inspect operation history before submitting again.",
   };
@@ -39,7 +41,7 @@
         redirect: "error",
         signal: AbortSignal.timeout(45000),
         body: JSON.stringify({ csrf: panel.dataset.csrf, change: {
-          action: form.dataset.shareChange, name: data.get("name"), revision: panel.dataset.revision, read, write,
+          ...(data.has("user") ? {user: data.get("user")} : {}), action: form.dataset.shareChange, name: data.get("name"), revision: panel.dataset.revision, read, write,
         } }),
       });
       if ([401, 403].includes(response.status)) {
@@ -52,7 +54,13 @@
       }
       if (!response.ok) throw new Error("Worker unavailable");
       const result = await response.json();
-      notice.textContent = outcomes[result.outcome] || outcomes.interrupted;
+      if (data.has("user") && result.outcome === "share_applied") {
+        location.reload();
+        return;
+      }
+      notice.textContent = data.has("user") && result.outcome === "share_refused"
+        ? "The account or Office filesystem permissions no longer allow this change. Refresh access before retrying."
+        : outcomes[result.outcome] || outcomes.interrupted;
       if (/^[a-f0-9]{64}$/.test(result.id)) notice.textContent += " Operation " + result.id + ".";
     } catch {
       notice.textContent = outcomes.interrupted;
