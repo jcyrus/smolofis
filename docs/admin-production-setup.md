@@ -372,10 +372,17 @@ list comes from the standalone container's Samba password database.
 
 This mode selects the local standalone backend for Shared Folders. It expects
 the existing `smolofis-standalone-smb` container to bind mount the configuration
-directory at `/config` or `/etc/samba`, and to load its `smb.conf` by default.
-Office must be a read-only-by-default share at `/shares/office` admitting all
-enabled standalone file-sharing users. Its write list can contain individual
-Unix names and `@group` entries. Public must allow guest reads at
+directory at `/config` or `/etc/samba`. The worker uses that directory’s
+`smb.conf` for account lookup, validation and reload. It supports a default
+configuration file or a direct `smbd` launch specifying that file explicitly.
+
+Office at `/shares/office` must admit all enabled file-sharing accounts.
+For a read-only-by-default share, the worker manages individual entries in its
+write list and preserves group write grants. For a writable-by-default share
+that names individual accounts in `valid users`, revoking write adds the
+account to the read list. Granting write removes that exception. This layout
+supports individual read exceptions and requires an empty write list.
+Both layouts preserve host restrictions and SMB encryption. Public must allow guest reads at
 `/shares/public`. The worker checks supported settings before editing Office.
 It preserves group grants and checks access to the Office directory under the
 effective Unix identity. Child files can have more restrictive ACLs.

@@ -21,6 +21,17 @@ class OfficeWriteListTests(unittest.TestCase):
         self.assertTrue(result.endswith(other))
         self.assertEqual(rewrite(result, None)[0], ['subject'])
 
+    def test_read_exception_preserves_office_policy_and_public(self):
+        policy = ('    valid users = first second\n    read only = no\n'
+                  '    hosts deny = ALL\n    smb encrypt = required\n')
+        public = '[Public]\n    read only = yes\n    guest ok = yes\n'
+        source = '[Office]\n' + policy + public
+        _, revoked = rewrite(source, ['first'], 'read list')
+        self.assertEqual(revoked, '[Office]\n    read list = first\n' + policy + public)
+        self.assertEqual(rewrite(revoked, None, 'read list')[0], ['first'])
+        _, granted = rewrite(revoked, [], 'read list')
+        self.assertEqual(granted, '[Office]\n    read list = \n' + policy + public)
+
     def test_ambiguous_layouts_are_refused(self):
         for body in ('[Office]\n[office]\n', '[Office]\nwrite list = +editors\n',
                      '[Office]\nwrite list = a\nwrite list = b\n', '[Public]\n'):

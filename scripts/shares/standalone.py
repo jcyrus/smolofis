@@ -38,7 +38,8 @@ def tokens(value):
     return entries
 
 
-def rewrite(original, writers):
+def rewrite(original, entries, parameter='write list'):
+    require(parameter in ('write list', 'read list'))
     lines = original.splitlines(keepends=True)
     sections = [(i, match[1].casefold()) for i, line in enumerate(lines)
                 if (match := SECTION.fullmatch(line.rstrip('\r\n')))]
@@ -46,11 +47,11 @@ def rewrite(original, writers):
     require(len(starts) == 1 and not any(line.rstrip().endswith('\\') for line in lines))
     start = starts[0]
     end = next((i for i, _ in sections if i > start), len(lines))
-    positions = [i for i in range(start + 1, end) if re.match(r'^\s*write list\s*=', lines[i], re.I)]
+    positions = [i for i in range(start + 1, end) if re.match(rf'^\s*{parameter}\s*=', lines[i], re.I)]
     require(len(positions) <= 1)
     previous = tokens(lines[positions[0]].split('=', 1)[1]) if positions else []
-    if writers is not None:
-        line = '    write list = ' + ' '.join(writers) + '\n'
+    if entries is not None:
+        line = f'    {parameter} = ' + ' '.join(entries) + '\n'
         if positions:
             lines[positions[0]] = line
         else:
@@ -59,16 +60,35 @@ def rewrite(original, writers):
     return previous, ''.join(lines)
 
 
-def inventory(original):
+def config_path():
     mounts = json.loads(docker('inspect', '--format', '{{json .Mounts}}', CONTAINER))
     destinations = [m['Destination'] for m in mounts if m['Type'] == 'bind'
                     and m['Source'] == str(CONFIG.parent) and m['Destination'] in ('/config', '/etc/samba')]
     require(len(destinations) == 1)
-    default = re.search(r'^\s*CONFIGFILE:\s*(/[^\s]+)$', command('smbd', '-b'), re.M)
-    require(default)
-    command('test', default[1], '-ef', destinations[0] + '/smb.conf')
+    path = destinations[0] + '/smb.conf'
+    launch = docker('inspect', '--format', '{{json .Path}}\n{{json .Args}}', CONTAINER).splitlines()
+    program, args = map(json.loads, launch)
+    explicit = []
+    for index, arg in enumerate(args):
+        if arg in ('-s', '--configfile'):
+            require(index + 1 < len(args))
+            explicit.append(args[index + 1])
+        elif arg.startswith('--configfile='):
+            explicit.append(arg.split('=', 1)[1])
+        elif arg.startswith('-s') and not arg.startswith('--') and len(arg) > 2:
+            explicit.append(arg[2:])
+    if explicit:
+        require(Path(program).name == 'smbd' and explicit == [path])
+    else:
+        default = re.search(r'^\s*CONFIGFILE:\s*(/[^\s]+)$', command('smbd', '-b'), re.M)
+        require(default)
+        command('test', default[1], '-ef', path)
+    return path
+
+
+def inventory(original, config):
     conf = configparser.ConfigParser(interpolation=None)
-    conf.read_string(command('testparm', '-s'))
+    conf.read_string(command('testparm', '-s', config))
     sections = {s.lower(): conf[s] for s in conf.sections()}
     office, public = sections['office'], sections['public']
     # Inherited service parameters or external includes can override local grants.
@@ -76,27 +96,35 @@ def inventory(original):
     supported = {'path', 'comment', 'read only', 'guest ok', 'write list', 'force user',
                  'create mask', 'directory mask', 'force create mode', 'force directory mode',
                  'browseable', 'inherit permissions', 'valid users'}
-    require(not (set(office) - supported))
+    require(not (set(office) - supported - {'hosts allow', 'hosts deny', 'server smb encrypt', 'read list'}))
     global_options = sections['global']
     require(not (set(global_options) & (supported | {'admin users', 'invalid users', 'read list',
-                'force group', 'guest only', 'vfs objects', 'hosts allow', 'hosts deny'})))
-    require(command('testparm', '-s', '--parameter-name=server role').strip() == 'standalone server')
+                'force group', 'guest only', 'vfs objects'})))
+    require(command('testparm', '-s', '--parameter-name=server role', config).strip() == 'standalone server')
     require(office['path'] == '/shares/office' and public['path'] == '/shares/public'
-            and office.get('read only', 'Yes') == 'Yes' and office.get('guest ok', 'No') == 'No'
+            and office.get('guest ok', 'No') == 'No'
             and public.get('guest ok') == 'Yes' and public.get('read only', 'Yes') == 'Yes'
             and not public.get('admin users'))
-    writers, _ = rewrite(original, None)
-    require(tokens(office.get('write list', '')) == writers)
+    default_write = office.get('read only', 'Yes') == 'No'
+    parameter = 'read list' if default_write else 'write list'
+    entries, _ = rewrite(original, None, parameter)
+    require(tokens(office.get(parameter, '')) == entries)
+    if default_write:
+        require(not office.get('write list') and not any(e.startswith('@') for e in entries))
+    else:
+        require(not office.get('read list'))
     admitted = tokens(office.get('valid users', ''))
+    if default_write:
+        require(admitted and not any(e.startswith('@') for e in admitted))
     forced = office.get('force user', '')
     require(not forced or ACCOUNT.fullmatch(forced))
     names = []
     identities = {}
-    guest = command('testparm', '-s', '--parameter-name=guest account').strip()
+    guest = command('testparm', '-s', '--parameter-name=guest account', config).strip()
     public_writers = tokens(public.get('write list', ''))
     guest_groups = command('id', '-Gn', guest).split()
     require(guest not in public_writers and not any('@' + g in public_writers for g in guest_groups))
-    records = command('pdbedit', '-L', '-v').split('Unix username:')
+    records = command('pdbedit', '-s', config, '-L', '-v').split('Unix username:')
     for record in records[1:]:
         name = record.splitlines()[0].strip()
         flags = re.search(r'^Account Flags:\s*\[([^\]]+)\]', record, re.M)
@@ -132,11 +160,12 @@ def inventory(original):
         require(name == expected and rights in ('read', 'write'))
         groups = memberships.split()
         require(not admitted or name in admitted or any('@' + g in admitted for g in groups))
-        rows.append(dict(name=name, direct=name in writers, groups=[g for g in groups if '@' + g in writers],
+        rows.append(dict(name=name, direct=(name not in entries if default_write else name in entries),
+                         groups=[] if default_write else [g for g in groups if '@' + g in entries],
                          writable=rights == 'write'))
     rows.sort(key=lambda row: row['name'])
     revision = hashlib.sha256(original.encode() + json.dumps([rows, identities], sort_keys=True).encode()).hexdigest()
-    return dict(revision=revision, accounts=rows), writers
+    return dict(revision=revision, accounts=rows), entries, parameter
 
 
 def publish(body, mode):
@@ -168,7 +197,8 @@ def execute(request):
     mode = stat.S_IMODE(CONFIG.stat().st_mode)
     original = CONFIG.read_bytes().decode()
     try:
-        state, writers = inventory(original)
+        config = config_path()
+        state, entries, parameter = inventory(original, config)
     except (ValueError, KeyError, configparser.Error, subprocess.SubprocessError):
         if request['action'] == 'inventory':
             raise
@@ -182,21 +212,22 @@ def execute(request):
     row = next((r for r in state['accounts'] if r['name'] == name), None)
     if row is None or (request['action'] == 'grant-write' and not row['writable']):
         return {'version': 1, 'outcome': 'refused'}
-    desired = [entry for entry in writers if entry != name]
-    if request['action'] == 'grant-write':
+    desired = [entry for entry in entries if entry != name]
+    action_that_adds_entry = 'grant-write' if parameter == 'write list' else 'revoke-write'
+    if request['action'] == action_that_adds_entry:
         desired.append(name)
-    if set(desired) != set(writers):
-        _, new = rewrite(original, desired)
+    if set(desired) != set(entries):
+        _, new = rewrite(original, desired, parameter)
         if CONFIG.read_bytes() != original.encode():
             return {'version': 1, 'outcome': 'stale'}
         try:
             publish(new, mode)
-            actual = command('testparm', '-s', '--section-name=Office', '--parameter-name=write list')
+            actual = command('testparm', '-s', '--section-name=Office', f'--parameter-name={parameter}', config)
             require(tokens(actual) == desired)
-            command('smbcontrol', 'smbd', 'reload-config')
+            command('smbcontrol', '-s', config, 'smbd', 'reload-config')
         except Exception:
             publish(original, mode)
-            command('smbcontrol', 'smbd', 'reload-config')
+            command('smbcontrol', '-s', config, 'smbd', 'reload-config')
             return {'version': 1, 'outcome': 'restored'}
     return {'version': 1, 'outcome': 'applied'}
 
