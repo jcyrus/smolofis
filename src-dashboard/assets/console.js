@@ -33,12 +33,12 @@
       if (submit.disabled) return;
       const { username, target, password } = create.elements;
       const account = existing
-        ? { username: target.selectedOptions[0].dataset.name, guid: target.value }
+        ? { username: (target.selectedOptions?.[0] ?? target).dataset.name, guid: target.value }
         : { username: username.value };
       let endpoint = create.action;
       if (membership) {
         if (!["add", "remove"].includes(membership.value)) return;
-        account.group = { guid: group.value, name: group.selectedOptions[0].dataset.name };
+        account.group = { guid: group.value, name: (group.selectedOptions?.[0] ?? group).dataset.name };
         endpoint = membership.value === "add" ? "/api/operations/group-add" : "/api/operations/group-remove";
       }
       if (password) account.password = password.value;
@@ -64,6 +64,10 @@
         switch (operation.outcome) {
           case "group_member_added":
           case "group_member_removed":
+            if (create.hasAttribute("data-file-sharing")) {
+              window.location.reload();
+              return;
+            }
             create.reset();
             status.textContent = operation.outcome === "group_member_added"
               ? "Account added to the group. Reload this page to see its memberships."

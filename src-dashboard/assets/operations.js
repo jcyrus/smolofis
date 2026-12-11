@@ -29,6 +29,8 @@
     identity_mismatch: "The server identity differs from its saved identity. Ask your server administrator to investigate.",
     share_applied: "The file server applied the folder change.",
     share_stale: "The folder settings changed before this request. Refresh the inventory.",
+    share_busy: "Maintenance is in progress. Your change was not applied. Refresh and retry when maintenance finishes.",
+    share_restored: "Samba could not apply the change. The previous settings were restored. Refresh before retrying.",
     share_refused: "The file server refused the folder change.",
     runner_restarted: "The runner restarted and its container is running. Check Gitea Actions to verify it can pick up jobs.",
     runner_unavailable: "The runner could not be checked or is in a state that needs manual inspection.",
@@ -65,6 +67,8 @@
     directory_group_add: "Add group member",
     directory_group_remove: "Remove group member",
     shared_folder_create: "Create shared folder",
+    office_grant_write: "Grant Office write access",
+    office_revoke_write: "Remove Office write access",
     shared_folder_access: "Change folder access",
     shared_folder_unshare: "Unshare folder",
     runner_restart: "Restart Gitea runner",
@@ -137,7 +141,7 @@
     busy = true; controls();
     try {
       const data = await request("/api/operations");
-      if (!Array.isArray(data.operations) || data.operations.length > 1024 || !data.operations.every(valid)) throw new Error("Operation history could not be read. Ask your server administrator to inspect it.");
+      if (!Array.isArray(data.operations) || data.operations.length > 1280 || !data.operations.every(valid)) throw new Error("Operation history could not be read. Ask your server administrator to inspect it.");
       render(data.operations);
       notice.textContent = uncertain ? "History refreshed. Inspect the latest result before reloading this page to submit another operation."
         : blocked ? "An operation is unfinished. Refresh history to see its status. A local administrator can recover interrupted work."

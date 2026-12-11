@@ -75,6 +75,10 @@ test)
     control compare
     compose run --rm verify
     ;;
+personal-owner)
+    compose up --build --detach --wait dc files
+    compose exec -T files python3 - < "${SCRIPT_DIR}/dev/identity/verify-personal-owner.py"
+    ;;
 migration)
     prepare
     compose run --rm verify
@@ -177,5 +181,5 @@ stop)
 status)
     compose ps
     ;;
-*) echo 'usage: scripts/identity-lab.sh [up|test|migration|sessions|live-smb|backup|stop|status|panel-auth /absolute/linux-binary|panel-enrollment /absolute/linux-binary|panel-private-https /absolute/linux-binary]' >&2; exit 2 ;;
+*) echo 'usage: scripts/identity-lab.sh [up|test|personal-owner|migration|sessions|live-smb|backup|stop|status|panel-auth /absolute/linux-binary|panel-enrollment /absolute/linux-binary|panel-private-https /absolute/linux-binary]' >&2; exit 2 ;;
 esac
