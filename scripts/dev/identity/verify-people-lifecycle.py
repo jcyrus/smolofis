@@ -39,6 +39,7 @@ OWNER = 'iso-people-owner'
 READER = 'iso-people-reader'
 ADMIN_GROUP = 'ISO People Administrators'
 OFFICE_GROUP = 'ISO People Office'
+EDITORS = 'ISO People Editors'
 UNAPPROVED_GROUP = 'ISO People Unapproved'
 UNITS = ('smolofis-admin-worker.service', 'smolofis-console-preview.service')
 
@@ -325,9 +326,23 @@ def exercise(db, tls, passwords, uid):
                 assert protected['guid'].encode() not in choices
                 completed.append(change('group-add', {**target, 'group': protected}, 'account_protected'))
             membership = {**target, 'group': group}
-            added = change('group-add', membership, 'group_member_added')
+            def office_form(expected, expected_group, direction):
+                status, body, _ = request('/console/people')
+                assert status == 200
+                forms = re.findall(rb'<form [^>]*data-file-sharing.*?</form>', body, re.DOTALL)
+                form, = [f.decode() for f in forms if target['guid'].encode() in f]
+                assert expected in form
+                group_guid, group_name = re.search(r'name="group" value="([^"]+)" data-name="([^"]+)"', form).groups()
+                assert group_name == expected_group and f'name="membership" value="{direction}"' in form
+                return {**target, 'group': {'guid': group_guid, 'name': group_name}}
+
+            added = change('group-add', office_form('Enable viewing', OFFICE_GROUP, 'add'), 'group_member_added')
             assert added['group'] == group and member(db)
             completed.append(added)
+            completed.append(change('group-add', office_form('Allow editing', EDITORS, 'add'), 'group_member_added'))
+            completed.append(change('group-remove', office_form('Change to can view', EDITORS, 'remove'), 'group_member_removed'))
+            office_form('Allow editing', EDITORS, 'add')
+            assert member(db)
             completed.append(change('account-reset', {**target, 'password': passwords['reset']}, 'password_reset'))
             completed.append(change('group-remove', membership, 'group_member_removed'))
             assert not member(db)
@@ -383,7 +398,7 @@ def prepare(tls):
     passwords = {name: 'Aa1!' + secrets.token_urlsafe(27) for name in (OWNER, READER, TARGET, 'reset')}
     db.newuser(OWNER, passwords[OWNER])
     db.newuser(READER, passwords[READER])
-    for group in (OFFICE_GROUP, ADMIN_GROUP, UNAPPROVED_GROUP):
+    for group in (OFFICE_GROUP, EDITORS, ADMIN_GROUP, UNAPPROVED_GROUP):
         db.newgroup(group)
     db.add_remove_group_members(ADMIN_GROUP, [OWNER], True)
     base = str(db.domain_dn())
@@ -395,7 +410,7 @@ def prepare(tls):
         reader.write_text(passwords[READER] + '\n')
         os.chown(reader, 0, account.pw_gid)
         reader.chmod(0o640)
-        write_json(policy, [guid(entry(db, OFFICE_GROUP)), guid(entry(db, ADMIN_GROUP))], 0o644)
+        write_json(policy, [guid(entry(db, name)) for name in (OFFICE_GROUP, EDITORS, ADMIN_GROUP)], 0o644)
         write_json(config, {'origin': ORIGIN, 'directory': {
             'url': 'ldaps://' + DIRECTORY_HOST, 'realm': 'OFFICE.SMOLOFIS.TEST', 'base_dn': base,
             'admin_group_dn': str(entry(db, ADMIN_GROUP).dn), 'reader_dn': str(entry(db, READER).dn),
@@ -410,6 +425,11 @@ def prepare(tls):
             overrides = runtime / (unit + '.d')
             overrides.mkdir()
             if unit == 'smolofis-console-preview.service':
+                (overrides / 'office-groups.conf').write_text(
+                    '[Service]\n'
+                    f'Environment=SMOLOFIS_OFFICE_READER_GUID={guid(entry(db, OFFICE_GROUP))}\n'
+                    f'Environment=SMOLOFIS_OFFICE_WRITER_GUID={guid(entry(db, EDITORS))}\n'
+                )
                 # This fixture does not provision the production audit log.
                 (overrides / 'audit.conf').symlink_to('/dev/null')
             for name in ('journal', 'management', 'directory-writes'):

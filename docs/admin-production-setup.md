@@ -393,3 +393,18 @@ Service Health's recent operations show the administrator ID, account, action,
 and result. After an unknown result, refresh Office and inspect the operation
 before retrying. If the inventory is unavailable, check the container, its
 configuration mount, the maintenance lock, and the policy above.
+
+### Directory-backed Office access in People
+
+After a Samba domain member serves Office, configure the private console with
+`SMOLOFIS_OFFICE_READER_GUID` and `SMOLOFIS_OFFICE_WRITER_GUID` using the
+two distinct directory group GUIDs from its managed group inventory. These
+must be dedicated Office groups. The member must admit both groups, allow
+writes for the writer group, and grant corresponding filesystem access.
+Enable the existing People directory-write controls. Standalone Office mode
+hides this directory-specific form.
+
+People can then add a managed account to the viewing group and optionally
+to the editing group. Changing back to viewing removes only the editing
+membership. The worker uses the existing group operation journal. Reconnect
+to Office with fresh directory credentials after a membership change.

@@ -249,6 +249,27 @@
   {% match inventory %}
   {% when Some with (directory) %}
     {% if account_writes %}
+    {% if let Some((reader, writer)) = directory.office_groups() %}
+    <section class="section" aria-labelledby="people-file-sharing">
+      <h2 id="people-file-sharing">Office file sharing</h2>
+      <p>People sign in to Office with their directory password. Enable viewing before granting edit access.</p>
+      {% if !directory.has_managed_targets() %}<p>Create a managed account below to enable file sharing.</p>{% endif %}
+      {% for account in directory.accounts %}{% if let Some(guid) = account.managed_guid %}
+      {% let reads = account.memberships.contains(&reader.name) %}
+      {% let writes = account.memberships.contains(&writer.name) %}
+      <div data-account-change>
+        <form class="office-access-row" data-file-sharing data-csrf="{{ operation_csrf }}" method="post" action="/api/operations/group-add">
+          <div><strong>{{ account.name }}</strong><p>{% if writes %}Can edit through {{ writer.name }}{% else if reads %}Can view through {{ reader.name }}{% else %}File sharing off{% endif %}</p></div>
+          <input type="hidden" name="target" value="{{ guid }}" data-name="{{ account.name }}">
+          <input type="hidden" name="group" value="{% if reads %}{{ writer.guid }}{% else %}{{ reader.guid }}{% endif %}" data-name="{% if reads %}{{ writer.name }}{% else %}{{ reader.name }}{% endif %}">
+          <input type="hidden" name="membership" value="{% if reads && writes %}remove{% else %}add{% endif %}">
+          <button class="button secondary" type="submit" disabled>{% if !reads && writes %}Add viewing membership{% else if !reads %}Enable viewing{% else if writes %}Change to can view{% else %}Allow editing{% endif %}</button>
+        </form>
+        <p data-create-status role="status"></p><a hidden data-create-history href="/console/services#operation-heading">View activity history</a>
+      </div>
+      {% endif %}{% endfor %}
+    </section>
+    {% endif %}
     <section class="directory-create" data-account-change aria-labelledby="create-account-heading">
       <h2 id="create-account-heading">Create an account</h2>
       <form data-create-account data-csrf="{{ operation_csrf }}" method="post" action="/api/operations/account-create">
