@@ -40,6 +40,11 @@ check_read() {
     rm fetched
 }
 
+# Docker can report a running container before smbd is listening.
+for _ in {1..30}; do
+    if (: >/dev/tcp/127.0.0.1/445) 2>/dev/null; then break; fi
+    sleep 0.2
+done
 client Office "$writer" "put payload $token"
 check_read Office "$reader"
 deny Office "$reader" "put payload $token-reader"

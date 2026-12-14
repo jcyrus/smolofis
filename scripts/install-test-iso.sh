@@ -69,7 +69,8 @@ done
 [[ -n "$ISO" ]] || die "--iso is required"
 [[ -f "$ISO" ]] || die "ISO not found: $ISO"
 [[ "$FIRMWARE" == "uefi" || "$FIRMWARE" == "bios" ]] || die "--firmware must be uefi or bios"
-for tool in qemu-system-x86_64 qemu-img expect sshpass ssh scp ssh-keyscan ssh-keygen sha256sum curl; do
+repo_dir="$(cd "$(dirname "$0")/.." && pwd)"
+for tool in docker qemu-system-x86_64 qemu-img expect sshpass ssh scp ssh-keyscan ssh-keygen sha256sum curl; do
   command -v "$tool" >/dev/null 2>&1 || die "missing required tool: $tool"
 done
 
@@ -677,11 +678,18 @@ log "PASS  old shipped images are pruned, and other images are kept"
 
 guest "$FINAL_PASSWORD" "docker run -d --name app-data-test --label coolify.managed=true --label com.docker.compose.project=app-data-test -v app-data-test:/data busybox:musl sh -c 'echo keep > /data/value; exec sleep 86400'" >/dev/null \
   || die "could not start the app data test container"
+# Build on the test host. The appliance and shipped Docker image cache stay unchanged.
+office_image=$(docker build -q --platform linux/amd64 -f "$repo_dir/scripts/shares/Office.Dockerfile" "$repo_dir/scripts/shares")
+docker save "$office_image" | gzip -1 | guest "$FINAL_PASSWORD" "docker load && docker tag '$office_image' smolofis-office:ci"
+guest "$FINAL_PASSWORD" "sudo install -D -m 0644 /dev/stdin /etc/smolofis/standalone-smb/smb.conf" \
+  < "$repo_dir/scripts/shares/office-fixture.conf"
 guest "$FINAL_PASSWORD" "sudo bash -se" <<'EOF' || die "could not provision the standalone SMB backup fixture"
 config=/etc/smolofis/standalone-smb
 data=/var/lib/smolofis/standalone-smb
 install -d "$config" "$data"/{office,public,state}
-printf 'saved-config\n' > "$config/smb.conf"
+install -d -m 0700 "$data/state/private"
+chmod 1777 "$data/office"
+printf 'public fixture\n' > "$data/public/access-fixture.txt"
 printf 'saved-office\n' > "$data/office/saved"
 printf 'saved-public\n' > "$data/public/saved"
 printf 'saved-state\n' > "$data/state/saved"
@@ -690,8 +698,17 @@ chown 15500:15500 "$data/office/saved"
 python3 -c 'import os,sys; os.setxattr(sys.argv[1], "user.smolofis_test", b"saved attribute")' "$data/office/saved"
 docker run -d --name smolofis-standalone-smb --network none \
     -v "$config:/config:ro" -v "$data/office:/shares/office" \
-    -v "$data/public:/shares/public" -v "$data/state:/state" \
-    busybox:musl sleep 86400
+    -v "$data/public:/shares/public" -v "$data/state:/var/lib/samba" \
+    smolofis-office:ci smbd -s /config/smb.conf -F --no-process-group
+docker exec -i smolofis-standalone-smb bash -se <<'ACCOUNTS'
+umask 077
+for user in subject reader writer inherited; do
+    password=$(head -c 24 /dev/urandom | base64)
+    printf '%s\n%s\n' "$password" "$password" | smbpasswd -c /config/smb.conf -s -a "$user" >/dev/null
+    printf 'username = %s\npassword = %s\n' "$user" "$password" > "/root/$user.auth"
+done
+ACCOUNTS
+docker exec smolofis-standalone-smb bash /check-access read /root/{subject,reader,writer}.auth
 EOF
 wait_coolify_migrations
 guest "$FINAL_PASSWORD" "sudo smolofis-backup run" >/dev/null || die "backup with app data failed"
@@ -704,6 +721,9 @@ source=/var/lib/smolofis/backups/$1
 data=/var/lib/smolofis/standalone-smb
 invalid=/var/lib/smolofis/backups/.ci-invalid-smb
 test -s "$source/standalone-smb.tar.gz"
+sed -i 's/write list = writer/write list = subject writer/' /etc/smolofis/standalone-smb/smb.conf
+docker exec smolofis-standalone-smb smbcontrol -s /config/smb.conf smbd reload-config
+docker exec smolofis-standalone-smb bash /check-access write /root/{subject,reader,writer}.auth
 mkdir "$invalid"
 cp "$source/gitea.tar.gz" "$invalid/"
 printf 'invalid archive\n' > "$invalid/standalone-smb.tar.gz"
@@ -741,26 +761,25 @@ wait_gitea
 guest "$FINAL_PASSWORD" "docker exec app-data-test cat /data/value" | grep -qx keep \
   || die "restore did not bring app data back"
 guest "$FINAL_PASSWORD" "sudo bash -se" <<'EOF' || die "standalone SMB restore did not recover backup files or restart the container"
-docker exec smolofis-standalone-smb grep -Fxq saved-config /config/smb.conf
+docker exec smolofis-standalone-smb bash /check-access read /root/{subject,reader,writer}.auth
 docker exec smolofis-standalone-smb grep -Fxq saved-office /shares/office/saved
 docker exec smolofis-standalone-smb grep -Fxq saved-public /shares/public/saved
-docker exec smolofis-standalone-smb grep -Fxq saved-state /state/saved
+docker exec smolofis-standalone-smb grep -Fxq saved-state /var/lib/samba/saved
 test "$(stat -c '%u:%g:%a' /var/lib/smolofis/standalone-smb/office/saved)" = 15500:15500:640
 python3 -c 'import os,sys; assert os.getxattr(sys.argv[1], "user.smolofis_test") == b"saved attribute"' /var/lib/smolofis/standalone-smb/office/saved
 test ! -e /var/lib/smolofis/standalone-smb/office/current-only
-docker rm -f smolofis-standalone-smb >/dev/null
-rm -r /etc/smolofis/standalone-smb /var/lib/smolofis/standalone-smb
+docker exec smolofis-standalone-smb bash /check-access write /root/{inherited,reader,writer}.auth
 EOF
 log "PASS  standalone SMB restore stages corrupt input safely and restores all bind mounts and ownership"
 guest "$FINAL_PASSWORD" "docker rm -f app-data-test && docker volume rm app-data-test" >/dev/null
 wait_ready "after restoring app data"
 log "PASS  backup and restore cover deployed apps' data"
 
-repo_dir="$(cd "$(dirname "$0")/.." && pwd)"
 wait_coolify_migrations
 guest "$FINAL_PASSWORD" 'sudo /usr/bin/python3 -I -u -' \
   < "$repo_dir/scripts/dev/identity/verify-gitea-restore.py" || die "Gitea browser restore regression failed"
 wait_ready "after restoring Gitea browser state"
+guest "$FINAL_PASSWORD" "docker stop smolofis-standalone-smb" >/dev/null
 
 # Prepare an offline test domain on the installed data filesystem before the
 # signed update. The appliance runtime stays disabled throughout this check.
@@ -811,6 +830,8 @@ tar -C "$repo_dir/config/systemd" -cf - \
   smolofis-admin-worker.service smolofis-admin-worker.service.d \
   smolofis-console-preview.service smolofis-console-preview.service.d \
   | guest "$FINAL_PASSWORD" "sudo tar -xf - -C '$people_work/units'"
+guest "$FINAL_PASSWORD" "sudo install -m 0600 /dev/stdin '$people_work/member.conf'" \
+  < "$repo_dir/scripts/shares/office-member.conf"
 guest "$FINAL_PASSWORD" "sudo install -m 0600 /dev/stdin '$people_work/check.py'" \
   < "$repo_dir/scripts/dev/identity/verify-people-lifecycle.py"
 guest "$FINAL_PASSWORD" "sudo bash -se" <<'EOF' || die "live directory and People acceptance failed"

@@ -1,5 +1,5 @@
 """Installed-image fixture for People writes and A/B journal compatibility."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import fcntl
 import http.client
 import http.cookies
@@ -41,6 +41,9 @@ ADMIN_GROUP = 'ISO People Administrators'
 OFFICE_GROUP = 'ISO People Office'
 EDITORS = 'ISO People Editors'
 UNAPPROVED_GROUP = 'ISO People Unapproved'
+SMB = 'smolofis-standalone-smb'
+OFFICE_KINDS = ('office_grant_write', 'office_revoke_write')
+SEPARATE_KINDS = OFFICE_KINDS + ('runner_restart', 'smb_restart', 'gitea_restart', 'coolify_restart')
 UNITS = ('smolofis-admin-worker.service', 'smolofis-console-preview.service')
 
 
@@ -135,6 +138,120 @@ def read_cookie(headers, name):
     return cookies[name]
 
 
+def standalone_access(access, user='subject'):
+    run('docker', 'exec', SMB, 'bash', '/check-access', access,
+        f'/root/{user}.auth', '/root/reader.auth', '/root/writer.auth')
+
+
+def check_office(request, actor, uid):
+    operations = []
+
+    def form(expected):
+        status, html, _ = request('/console/shares')
+        assert status == 200 and b'data-share-panel' in html
+        rows = re.findall(rb'<form [^>]*data-share-change=.*?</form>', html, re.DOTALL)
+        row, = [row for row in rows if b'name="user" value="subject"' in row]
+        assert f'value="{expected}" selected'.encode() in row
+        action = re.search(rb'data-share-change="([^"]+)"', row)[1].decode()
+        csrf = re.search(rb'data-share-panel data-csrf="([a-f0-9]+)"', html)[1].decode()
+        revision = re.search(rb'data-revision="([a-f0-9]{64})"', html)[1].decode()
+        change = dict(action=action, name='office', user='subject', revision=revision, read=[], write=[])
+        return dict(csrf=csrf, change=change)
+
+    path = '/api/operations/share-change'
+
+    def submit(data, outcome='share_applied'):
+        status, body, _ = request(path, account=data)
+        assert status == 201, status
+        result = json.loads(body)
+        assert result['actor_guid'] == actor and result['requester_uid'] == uid
+        assert result['target'] == 'subject' and result['outcome'] == outcome, result
+        assert result['kind'] == 'office_' + data['change']['action'].replace('-', '_')
+        assert result['transitions'][-1]['phase'] == ('succeeded' if outcome == 'share_applied' else 'failed')
+        operations.append(result)
+
+    grant = form('view')
+    assert request(path, account=dict(grant, csrf='invalid'))[0] == 403
+    with Path('/run/smolofis-gitea-maintenance.lock').open('rb') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        submit(grant, 'share_busy')
+    standalone_access('read')
+    submit(grant)
+    revoke = form('edit')
+    submit(dict(revoke, change=dict(revoke['change'], revision=grant['change']['revision'])), 'share_stale')
+    standalone_access('write')
+    submit(revoke)
+    standalone_access('read')
+    standalone_access('write', 'inherited')
+
+    # Switch the disposable server to the other supported policy. Leave an
+    # individual read exception in place for the update and rollback checks.
+    config = CONFIG / 'standalone-smb/smb.conf'
+    original = config.read_text()
+    policy = original.replace('read only = yes\n    write list = writer @designers',
+                              'read only = no\n    valid users = subject reader writer inherited\n'
+                              '    read list = reader\n    smb encrypt = required')
+    assert policy != original
+    config.write_text(policy)
+    run('docker', 'exec', SMB, 'smbcontrol', '-s', '/config/smb.conf', 'smbd', 'reload-config')
+    standalone_access('write')
+    submit(form('edit'))
+    standalone_access('read')
+    submit(form('view'))
+    standalone_access('write')
+    submit(form('edit'))
+    standalone_access('read')
+    assert config.read_text() == policy.replace('read list = reader', 'read list = reader subject')
+    return operations
+
+
+@contextmanager
+def office_member(password):
+    # Join a temporary domain member. Only loopback inside the container serves files.
+    member_id = run('docker', 'run', '-d', '--hostname', 'office-files', '--dns', '192.168.254.10',
+                    '-v', f'{WORK}/member.conf:/etc/samba/smb.conf:ro',
+                    'smolofis-office:ci', 'sleep', '600').decode().strip()
+    try:
+        execute = ('docker', 'exec', '-i', member_id)
+        run(*execute, 'net', 'ads', 'join', '--no-dns-updates', '-S', DIRECTORY_HOST, '-U', 'Administrator',
+            input=(DOMAIN.parent / 'bootstrap-admin.secret').read_bytes())
+        run(*execute, 'bash', '-ec', """
+            sed -i '/^passwd:/s/$/ winbind/; /^group:/s/$/ winbind/' /etc/nsswitch.conf
+            mkdir -p /shares/office
+            chmod 1777 /shares/office
+            echo fixture > /shares/office/probe
+            umask 077
+            cat > /root/target.auth
+            winbindd
+            for attempt in {1..30}; do
+                if wbinfo -t >/dev/null 2>&1; then break; fi
+                sleep 1
+            done
+            wbinfo -t
+            smbd
+            for attempt in {1..30}; do
+                if (: >/dev/tcp/127.0.0.1/445) 2>/dev/null; then exit 0; fi
+                sleep 0.2
+            done
+            exit 1
+        """, input=f'username = {TARGET}\ndomain = SMOLOFIS\npassword = {password}\n'.encode())
+        yield member_id
+    finally:
+        run('docker', 'rm', '-f', member_id)
+
+
+def member_access(member_id, expected):
+    for operation, permitted in [('get probe /tmp/download', expected != 'none'),
+                                 ('put /etc/hostname upload', expected == 'write')]:
+        result = subprocess.run(['docker', 'exec', member_id, 'smbclient', '//127.0.0.1/Office',
+                                 '-A', '/root/target.auth', '-c', operation],
+                                capture_output=True, timeout=20)
+        if permitted:
+            assert result.returncode == 0, result.stdout + result.stderr
+        else:
+            assert result.returncode and b'NT_STATUS_ACCESS_DENIED' in result.stdout + result.stderr, result
+
+
 def exercise(db, tls, passwords, uid):
     context = ssl.create_default_context(cafile=str(tls / 'ca.pem'))
     server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -166,24 +283,29 @@ def exercise(db, tls, passwords, uid):
         thread = threading.Thread(target=proxy.serve_forever, daemon=True)
         thread.start()
         try:
-            for _ in range(40):
-                if request('/healthz')[0] == 200:
-                    break
-                time.sleep(0.25)
-            else:
-                raise AssertionError('Packaged preview did not become ready')
-            assert request('/api/operations')[0] == 401
-            assert request('/api/console/service-health')[0] == 401
-            status, _, headers = request('/auth/login')
-            assert status == 200
-            csrf = read_cookie(headers, 'smolofis_login').value
-            status, _, headers = request('/auth/login', fields={
-                'username': OWNER, 'password': passwords[OWNER], 'csrf': csrf,
-            })
-            assert status == 303
-            cookie = read_cookie(headers, 'smolofis_session')
-            assert cookie['secure'] and cookie['httponly']
-            session = 'smolofis_session=' + cookie.value
+            def login():
+                nonlocal session
+                session = ''
+                for _ in range(40):
+                    if request('/healthz')[0] == 200:
+                        break
+                    time.sleep(0.25)
+                else:
+                    raise AssertionError('Packaged preview did not become ready')
+                assert request('/api/operations')[0] == 401
+                assert request('/api/console/service-health')[0] == 401
+                status, _, headers = request('/auth/login')
+                assert status == 200
+                csrf = read_cookie(headers, 'smolofis_login').value
+                status, _, headers = request('/auth/login', fields={
+                    'username': OWNER, 'password': passwords[OWNER], 'csrf': csrf,
+                })
+                assert status == 303
+                cookie = read_cookie(headers, 'smolofis_session')
+                assert cookie['secure'] and cookie['httponly']
+                session = 'smolofis_session=' + cookie.value
+
+            login()
             status, html, _ = request('/console/services')
             assert status == 200 and b'data-office-service="runner"' in html
             assert b'data-service-restart="smb-restart"' in html
@@ -240,27 +362,25 @@ def exercise(db, tls, passwords, uid):
             assert request(smb_restart, account={'csrf': csrf, 'confirm': False})[0] == 400
             assert request(smb_restart, account={'csrf': 'invalid', 'confirm': True})[0] == 403
             assert request(smb_restart, account={'csrf': csrf, 'confirm': True, 'target': runner})[0] == 422
-            smb = 'smolofis-standalone-smb'
-            assert not run('docker', 'ps', '-a', '-q', '--filter', 'name=^/' + smb + '$').strip()
-            run('docker', 'run', '--detach', '--network', 'none', '--name', smb, 'busybox:musl', 'sleep', '86400')
+            run('docker', 'start', SMB)
             try:
-                started = run('docker', 'inspect', '--format', '{{.State.StartedAt}}', smb)
+                started = run('docker', 'inspect', '--format', '{{.State.StartedAt}}', SMB)
                 with Path('/run/smolofis-gitea-maintenance.lock').open('rb') as maintenance:
                     fcntl.flock(maintenance, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     status, body, _ = request(smb_restart, account={'csrf': csrf, 'confirm': True})
                     assert status == 201
                     smb_blocked = json.loads(body)
                     assert smb_blocked['outcome'] == 'smb_maintenance_busy'
-                    assert run('docker', 'inspect', '--format', '{{.State.StartedAt}}', smb) == started
+                    assert run('docker', 'inspect', '--format', '{{.State.StartedAt}}', SMB) == started
                 status, body, _ = request(smb_restart, account={'csrf': csrf, 'confirm': True})
                 assert status == 201
                 smb_restarted = json.loads(body)
                 assert smb_restarted['actor_guid'] == actor and smb_restarted['target'] == 'smb'
                 assert smb_restarted['kind'] == 'smb_restart' and smb_restarted['outcome'] == 'smb_restarted'
                 assert smb_restarted['transitions'][-1]['phase'] == 'succeeded'
-                assert run('docker', 'inspect', '--format', '{{.State.StartedAt}}', smb) != started
+                assert run('docker', 'inspect', '--format', '{{.State.StartedAt}}', SMB) != started
             finally:
-                run('docker', 'rm', '-f', smb)
+                run('docker', 'stop', SMB)
             print('PASS: confirmed standalone SMB restart reaches only the allowlisted container')
 
             application_restarts = []
@@ -326,6 +446,7 @@ def exercise(db, tls, passwords, uid):
                 assert protected['guid'].encode() not in choices
                 completed.append(change('group-add', {**target, 'group': protected}, 'account_protected'))
             membership = {**target, 'group': group}
+
             def office_form(expected, expected_group, direction):
                 status, body, _ = request('/console/people')
                 assert status == 200
@@ -336,16 +457,23 @@ def exercise(db, tls, passwords, uid):
                 assert group_name == expected_group and f'name="membership" value="{direction}"' in form
                 return {**target, 'group': {'guid': group_guid, 'name': group_name}}
 
-            added = change('group-add', office_form('Enable viewing', OFFICE_GROUP, 'add'), 'group_member_added')
-            assert added['group'] == group and member(db)
-            completed.append(added)
-            completed.append(change('group-add', office_form('Allow editing', EDITORS, 'add'), 'group_member_added'))
-            completed.append(change('group-remove', office_form('Change to can view', EDITORS, 'remove'), 'group_member_removed'))
-            office_form('Allow editing', EDITORS, 'add')
-            assert member(db)
+            with office_member(passwords[TARGET]) as files:
+                member_access(files, 'none')
+                added = change('group-add', office_form('Enable viewing', OFFICE_GROUP, 'add'), 'group_member_added')
+                assert added['group'] == group and member(db)
+                completed.append(added)
+                member_access(files, 'read')
+                completed.append(change('group-add', office_form('Allow editing', EDITORS, 'add'), 'group_member_added'))
+                member_access(files, 'write')
+                completed.append(change('group-remove', office_form('Change to can view', EDITORS, 'remove'), 'group_member_removed'))
+                member_access(files, 'read')
+                office_form('Allow editing', EDITORS, 'add')
+                assert member(db)
+                completed.append(change('group-remove', membership, 'group_member_removed'))
+                assert not member(db)
+                member_access(files, 'none')
+            print('PASS: fresh domain member sessions enforce Office viewing, editing and downgrade')
             completed.append(change('account-reset', {**target, 'password': passwords['reset']}, 'password_reset'))
-            completed.append(change('group-remove', membership, 'group_member_removed'))
-            assert not member(db)
             # Keep the target enabled so a replay of the unfinished add would
             # change Samba. Disablement still runs against a second account.
             disabled = TARGET + '-disabled'
@@ -370,6 +498,22 @@ def exercise(db, tls, passwords, uid):
             assert offboarding == {'version': 1, 'directory_operation': result['id'], 'state': 'not_started'}
             print('PASS: installed offboarding guard rejects an enabled account and verifies the disabled GUID and SID')
             completed.append(result)
+
+            # Switch both services to standalone mode using the actual opt-in drop-ins.
+            for unit in UNITS:
+                override = Path(unit + '.d/office-permissions.conf')
+                shutil.copyfile(WORK / 'units' / override, Path('/run/systemd/system') / override)
+            systemctl('daemon-reload')
+            systemctl('restart', *UNITS)
+            login()
+            status, html, _ = request('/console/people')
+            assert status == 200 and b'data-file-sharing' not in html and b'data-create-account' in html
+            run('docker', 'start', SMB)
+            try:
+                completed.extend(check_office(request, actor, uid))
+            finally:
+                run('docker', 'stop', SMB)
+            print('PASS: authenticated Office changes, busy and stale requests, inherited and guest access')
             status, body, _ = request('/api/operations')
             assert status == 200 and json.loads(body)['operations'] == completed
             assert all(password.encode() not in body for password in passwords.values())
@@ -459,15 +603,19 @@ def prepare(tls):
 
     journal_file = JOURNAL / 'journal.json'
     journal = json.loads(journal_file.read_text())
-    restart_kinds = ('runner_restart', 'smb_restart', 'gitea_restart', 'coolify_restart')
-    assert journal['operations'] == [operation for operation in completed if operation['kind'] not in restart_kinds]
+    assert journal['operations'] == [operation for operation in completed if operation['kind'] not in SEPARATE_KINDS]
+    office = json.loads((JOURNAL / 'office-permissions.json').read_text())
+    assert office['operations'] == [op for op in completed if op['kind'] in OFFICE_KINDS]
     runner_journal = json.loads((JOURNAL / 'runner-restarts.json').read_text())
     assert runner_journal['operations'] == [operation for operation in completed if operation['kind'] == 'runner_restart']
     smb_journal = json.loads((JOURNAL / 'smb-restarts.json').read_text())
     assert smb_journal['operations'] == [operation for operation in completed if operation['kind'] == 'smb_restart']
     apps = json.loads((JOURNAL / 'application-restarts.json').read_text())
     assert apps['operations'] == [op for op in completed if op['kind'] in ('gitea_restart', 'coolify_restart')]
-    interrupted = dict(added, id=secrets.token_hex(32), outcome=None, transitions=added['transitions'][:2])
+    # Use current timestamps so this unfinished request sorts after the Office journal.
+    interrupted = dict(added, id=secrets.token_hex(32), outcome=None, transitions=[
+        dict(step, timestamp_ms=time.time_ns() // 1_000_000) for step in added['transitions'][:2]
+    ])
     journal['operations'].append(interrupted)
     with journal_file.open('w') as stream:
         json.dump(journal, stream)
@@ -495,11 +643,17 @@ def verify(recover):
     older_panel = WORK / 'panel-before-upgrade'
     if older_panel.is_file():
         previous = json.loads(run(str(older_panel), '--operation-list', str(JOURNAL)))['operations']
-        restart_kinds = ('runner_restart', 'smb_restart', 'gitea_restart', 'coolify_restart')
-        assert [item for item in previous if item['kind'] not in restart_kinds] == [
-            item for item in after if item['kind'] not in restart_kinds
+        assert [item for item in previous if item['kind'] not in SEPARATE_KINDS] == [
+            item for item in after if item['kind'] not in SEPARATE_KINDS
         ]
         print('PASS: the pre-upgrade panel still reads the shared operation journal')
+    run('docker', 'start', SMB)
+    try:
+        standalone_access('read')
+        standalone_access('write', 'inherited')
+    finally:
+        run('docker', 'stop', SMB)
+    print('PASS: Office read exception, control users and guest permissions survived boot')
     print('PASS: People results preserved and interrupted membership recovered without replay')
 
 
