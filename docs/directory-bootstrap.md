@@ -191,6 +191,56 @@ settings, still follows the application restore flow. Check enrollment and
 service mappings before reopening administration. This same-appliance snapshot
 does not cover files on a separate Samba member or automate controller replacement.
 
+## Restore the local directory
+
+Use this procedure on the original single-controller appliance during a
+maintenance window. The original machine identity, directory plan, bootstrap
+record and Samba configuration must still match the backup. Use a trusted
+backup from `smolofis-backup list` with both directory files intact. The
+checksum detects corruption. It cannot authenticate a replacement archive.
+
+**Restoring rewinds passwords, account status and group memberships.**
+An account disabled since the snapshot can regain access. Isolate directory
+clients and pause dependent applications until you review those changes.
+Keep a separate copy of current data and retain local console or SSH access.
+
+1. Stop the private HTTPS service, console preview and administration worker
+   if running. Prevent automatic startup during maintenance. Record which
+   services should be restarted. Directory recovery leaves these services off.
+2. Run the following command as the appliance operator, replacing the example
+   timestamp with the selected backup name.
+
+   ```sh
+   sudo smolofis-backup restore-directory 20261216T030000Z --yes
+   ```
+
+3. Check `sudo smolofis-admin directory-status`. For a previously running
+   controller, verify `systemctl status smolofis-directory.service`. A
+   previously stopped controller stays offline. After starting it in isolation,
+   verify DNS and LDAPS before allowing clients to reconnect.
+4. Check console enrollment, review disabled users and recent password and
+   group changes, and verify application mappings and member access. Reapply
+   required revocations before restoring client connectivity. Start only the
+   administration services that were enabled before maintenance.
+
+The command validates the saved domain SID and GUID against the staged
+database and checks SYSVOL ACLs in a private mount namespace. It checks the
+TLS set when present and refuses to drop existing TLS or managed group files
+if the snapshot lacks them. It replaces the directory tree and saved TLS and
+group policy using local renames on each mount. It keeps the matching plan,
+local enrollment, operation history and application data. A running controller
+must pass DNS and LDAPS startup checks. An unlocked enrollment also requires
+the retained reader and administrator group to pass the console check when
+the directory is running. Recovery leaves locked enrollment locked.
+
+If replacement or verification fails, the command attempts to return the
+original files and service state. Check the command output and directory
+journal. After an interruption or failed rollback, preserve both
+`/var/lib/smolofis/.directory-recovery` and `/etc/smolofis/.directory-recovery`.
+The `previous` tree and `previous-*` configuration entries hold displaced
+originals. Keep clients isolated and inspect both mounts before manual repair.
+Backup and restore refuse to proceed while these work directories remain.
+
 ## Acceptance — 2026-11-12
 
 Five host plan-validation tests passed. The final candidate passed 12 native

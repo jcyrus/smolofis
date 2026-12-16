@@ -969,6 +969,73 @@ root = pathlib.Path(sys.argv[1])
 assert any('security.NTACL' in os.listxattr(path) for path in root.rglob('sysvol/**/*'))
 PY
 echo 'PASS: directory contention refused, scheduled snapshot preserved identity, TLS and SYSVOL ACLs, and DNS/LDAPS restarted'
+# The People fixture leaves its enrollment and reader in place, with the
+# console and worker stopped. Exercise recovery against a real group change.
+data=/var/lib/smolofis/directory
+config=/etc/smolofis
+enrollment=$(sha256sum "$config/panel-enrollment.json")
+policy=$(sha256sum "$config/managed-groups.json")
+identity_check() {
+    /usr/bin/python3 -I - "$1" "$work/identity" <<'PY'
+import pathlib, runpy, sys
+lab = runpy.run_path('/var/lib/smolofis/ci-people/check.py')
+db = lab['samdb']()
+entry = lab['entry'](db, lab['TARGET'])
+identity = bytes(entry['objectGUID'][0]) + bytes(entry['objectSid'][0])
+record = pathlib.Path(sys.argv[2])
+if sys.argv[1] == 'change':
+    assert not lab['member'](db)
+    record.write_bytes(identity)
+    db.add_remove_group_members(lab['OFFICE_GROUP'], [lab['TARGET']], True)
+    assert lab['member'](db)
+else:
+    assert record.read_bytes() == identity
+    assert lab['member'](db) == (sys.argv[1] == 'rollback')
+PY
+}
+identity_check change
+touch "$data/post-backup"
+printf '[]\n' > "$config/managed-groups.json"
+before=$(systemctl show --property=InvocationID --value "$unit")
+if smolofis-backup restore-directory "$latest"; then exit 1; fi
+invalid=20000101T000000Z
+mkdir -m 0700 "$backups/$invalid"
+cp "$backups/$latest/directory.tar.gz.sha256" "$backups/$invalid/"
+printf 'truncated' > "$backups/$invalid/directory.tar.gz"
+if smolofis-backup restore-directory "$invalid" --yes; then exit 1; fi
+rm -r "$backups/$invalid"
+test "$before" = "$(systemctl show --property=InvocationID --value "$unit")"
+test -f "$data/post-backup"
+echo 'PASS: unconfirmed and corrupted directory restores refused before service disruption'
+
+# Refuse only the replacement tree at startup. The original still has the marker.
+override=/run/systemd/system/smolofis-directory.service.d
+mkdir "$override"
+printf '[Service]\nExecStartPre=/usr/bin/test -f %s/post-backup\n' "$data" > "$override/restore-test.conf"
+systemctl daemon-reload
+if smolofis-backup restore-directory "$latest" --yes; then exit 1; fi
+systemctl is-active --quiet "$unit"
+test "$before" != "$(systemctl show --property=InvocationID --value "$unit")"
+test -f "$data/post-backup"
+grep -Fxq '[]' "$config/managed-groups.json"
+identity_check rollback
+rm "$override/restore-test.conf"
+rmdir "$override"
+systemctl daemon-reload
+echo 'PASS: failed replacement startup returned prior files, membership, policy and running directory'
+
+smolofis-backup restore-directory "$latest" --yes
+systemctl is-active --quiet "$unit"
+test ! -e "$data/post-backup"
+test "$enrollment" = "$(sha256sum "$config/panel-enrollment.json")"
+test "$policy" = "$(sha256sum "$config/managed-groups.json")"
+identity_check restored
+samba-tool ntacl sysvolcheck --configfile="$data/domain/etc/smb.conf"
+test ! -e "$config/.directory-recovery"
+test ! -e /var/lib/smolofis/.directory-recovery
+(cd "$backups/$latest" && sha256sum --check directory.tar.gz.sha256)
+echo 'PASS: directory restore recovered account GUID/SID, membership, SYSVOL and policy, and retained console enrollment'
+rm "$config"/{panel-enrollment.json,panel-auth.json,ci-people-reader-password,ci-people-ca.pem,managed-groups.json}
 systemctl stop "$unit"
 if systemctl is-active --quiet "$unit"; then exit 1; fi
 EOF

@@ -30,6 +30,7 @@ PLAN = Path('/etc/smolofis/directory-plan.json')
 STATE = BASE / 'bootstrap-state.json'
 LOCK = ROOT / '.directory-bootstrap.lock'
 TLS = Path('/etc/smolofis/directory-tls')
+RECOVERY = ROOT / '.directory-recovery'
 MANAGED_ACCOUNT = 'SmolOfis-managed office account'
 MANAGED_GROUPS = Path('/etc/smolofis/managed-groups.json')
 DIRECTORY_UNIT = 'smolofis-directory.service'
@@ -133,7 +134,7 @@ def plan_digest(plan):
 
 
 @contextlib.contextmanager
-def lock(create):
+def lock(create, *, recovery=False, runtime=False):
     if create:
         try:
             exclusive(LOCK, b'')
@@ -145,6 +146,8 @@ def lock(create):
         info = os.fstat(descriptor)
         require(info.st_ino == LOCK.stat().st_ino and info.st_nlink == 1, 'Lock changed while opening')
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not recovery and os.path.lexists(RECOVERY):
+            require(runtime and not os.path.lexists(RECOVERY / 'incomplete'), 'Directory recovery in progress')
         yield
     finally:
         os.close(descriptor)
@@ -367,7 +370,7 @@ def check_runtime(plan):
     from samba.param import LoadParm
 
     samba_api()
-    with lock(create=False):
+    with lock(create=False, runtime=True):
         require(status_unlocked(plan)['phase'] == 'prepared', 'Prepare the office directory first')
     config = BASE / 'domain/etc/smb.conf'
     trusted(config)
@@ -384,16 +387,20 @@ def check_runtime(plan):
                if address.get('local') == plan['address']]
     require(len(matches) == 1, 'The planned directory address must be assigned to one active interface')
 
-    trusted(TLS, directory=True, private=True)
+    check_tls(plan, TLS)
+
+
+def check_tls(plan, tls):
+    trusted(tls, directory=True, private=True)
     for name in ('ca.pem', 'cert.pem', 'key.pem'):
-        trusted(TLS / name, private=True)
+        trusted(tls / name, private=True)
     name = f"{plan['hostname']}.{plan['dns_domain']}"
-    subprocess.run(['/usr/bin/openssl', 'verify', '-x509_strict', '-no-CApath', '-no-CAstore', '-CAfile', str(TLS / 'ca.pem'),
-                    '-purpose', 'sslserver', '-verify_hostname', name, str(TLS / 'cert.pem')],
+    subprocess.run(['/usr/bin/openssl', 'verify', '-x509_strict', '-no-CApath', '-no-CAstore', '-CAfile', str(tls / 'ca.pem'),
+                    '-purpose', 'sslserver', '-verify_hostname', name, str(tls / 'cert.pem')],
                    capture_output=True, check=True, timeout=5)
     # Loading the pair also checks that the unencrypted key matches the leaf.
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(TLS / 'cert.pem', TLS / 'key.pem', password='')
+    context.load_cert_chain(tls / 'cert.pem', tls / 'key.pem', password='')
 
 
 def probe_runtime(plan):
@@ -623,7 +630,11 @@ def change_managed_account(domain, directory, guid, username, password, action, 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('prepare', 'status', 'backup', 'runtime-check', 'runtime-probe', 'account-create', 'account-reset', 'account-disable', 'group-add', 'group-remove', 'offboarding-check'))
+    restore = sys.argv[1:2] == ['restore-directory']
+    parser.add_argument('command', choices=('prepare', 'status', 'backup', 'restore-directory', 'verify-snapshot', 'runtime-check', 'runtime-probe', 'account-create', 'account-reset', 'account-disable', 'group-add', 'group-remove', 'offboarding-check'))
+    if restore:
+        parser.add_argument('name')
+        parser.add_argument('--yes', action='store_true', required=True)
     args = parser.parse_args()
     require(os.geteuid() == 0, 'Local root access required')
     os.umask(0o077)
@@ -632,6 +643,14 @@ def main():
     filesystem = subprocess.run(['/usr/bin/findmnt', '-n', '-o', 'FSTYPE', '--mountpoint', str(ROOT)], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
     require(filesystem in ('ext4', 'xfs', 'btrfs'), 'Validated native ACL-capable data filesystem required')
     plan = validate_plan(read_json(PLAN))
+    if args.command in ('restore-directory', 'verify-snapshot'):
+        sys.path.insert(0, '/usr/local/lib/smolofis')
+        import directory_recovery
+        if args.command == 'verify-snapshot':
+            directory_recovery.verify_database(sys.modules[__name__], plan)
+        else:
+            directory_recovery.restore(sys.modules[__name__], plan, args.name)
+        return 0
     if args.command == 'backup':
         archive_directory(plan)
         return 0
@@ -658,7 +677,9 @@ if __name__ == '__main__':
     try:
         raise SystemExit(main())
     except Exception:
-        if sys.argv[1:] == ['backup']:
+        if sys.argv[1:2] in (['restore-directory'], ['verify-snapshot']):
+            print('Directory recovery failed. Inspect directory state and recovery diagnostics.', file=sys.stderr)
+        elif sys.argv[1:] == ['backup']:
             print('Directory backup failed. Check service health, directory state, lock and storage.', file=sys.stderr)
         elif len(sys.argv) == 2 and sys.argv[1] in ('runtime-check', 'runtime-probe'):
             print('Directory runtime check failed; inspect the prepared state, address, DNS and LDAPS material.', file=sys.stderr)
