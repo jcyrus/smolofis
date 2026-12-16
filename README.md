@@ -149,10 +149,12 @@ directory stays stopped. An incomplete directory, concurrent directory change
 or failed restart fails the backup. Check the backup log and service health
 before retrying.
 
-**Directory recovery is still manual.** The application restore command
+**Directory recovery is a separate operation.** The application restore command
 leaves the native directory database, plan, directory TLS files and managed
-group policy in place. The snapshot does not include shared files on a
-separate domain member. See [directory backup scope and checks](docs/directory-bootstrap.md#nightly-directory-backup).
+group policy in place. To return accounts, passwords and group memberships
+to a saved point on the same appliance, follow the
+[directory recovery procedure](docs/directory-bootstrap.md#restore-the-local-directory).
+The snapshot excludes files on a separate domain member.
 
 ---
 

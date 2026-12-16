@@ -598,8 +598,8 @@ def prepare(tls):
             if overrides.exists():
                 shutil.rmtree(overrides)
         systemctl('daemon-reload')
-        for path in (config, enrollment, reader, ca, policy, worker_env):
-            path.unlink(missing_ok=True)
+        # Keep the real reader and enrollment for the installed restore check.
+        worker_env.unlink(missing_ok=True)
 
     journal_file = JOURNAL / 'journal.json'
     journal = json.loads(journal_file.read_text())

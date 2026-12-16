@@ -15,6 +15,7 @@
 #   sudo smolofis-backup push
 #   sudo smolofis-backup push-key
 #   sudo smolofis-backup restore <name> --yes
+#   sudo smolofis-backup restore-directory <name> --yes
 
 set -euo pipefail
 
@@ -37,8 +38,12 @@ die() { printf '[smolofis-backup] ERROR: %s\n' "$*" >&2; exit 1; }
 [[ ${EUID} -eq 0 ]] || die "must run as root (use sudo)"
 
 lock_gitea() {
+    local path
     exec 9>>/run/smolofis-gitea-maintenance.lock
     flock -n 9 || die "Gitea maintenance or another backup operation is active"
+    for path in "${STATE_ROOT}/.directory-recovery" /etc/smolofis/.directory-recovery; do
+        [[ ! -e "$path" && ! -L "$path" ]] || die "inspect interrupted directory recovery at $path"
+    done
 }
 
 # Running containers deployed through Coolify, not its proxy or sentinel.
@@ -400,10 +405,16 @@ case "${1:-}" in
     run) run_backup ;;
     list) find "${BACKUP_ROOT}" -mindepth 1 -maxdepth 1 -type d -name '20*' -printf '%f\n' 2>/dev/null | sort ;;
     restore) run_restore "${2:-}" "${3:-}" ;;
+    restore-directory)
+        [[ $# -eq 3 && "$2" =~ ^[0-9]{8}T[0-9]{6}Z$ && "$3" == --yes ]] \
+            || die "this replaces directory accounts, passwords and groups; use restore-directory <name> --yes"
+        lock_gitea
+        exec /usr/bin/python3 -I /usr/local/lib/smolofis/directory-bootstrap.py restore-directory "$2" --yes
+        ;;
     push) run_push ;;
     push-key) ensure_push_key; cat "${PUSH_KEY}.pub" ;;
     *)
-        echo "usage: smolofis-backup run|list|push|push-key|restore <name> --yes" >&2
+        echo "usage: smolofis-backup run|list|push|push-key|restore <name> --yes|restore-directory <name> --yes" >&2
         exit 2
         ;;
 esac
