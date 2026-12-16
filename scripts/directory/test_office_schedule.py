@@ -133,3 +133,41 @@ class ScheduleTests(unittest.TestCase):
                 schedule.execute(self.ad, 'run')
         self.assertEqual(schedule.execute(self.ad, 'status'), 1)
         self.assertIn('"interrupted"', self.output.getvalue())
+
+    def sample(self, active=True):
+        path = self.root / 'sample'
+        timer = SimpleNamespace(stdout=b'active\n' if active else b'inactive\n')
+        with patch.object(schedule, 'SAMPLE', path), patch.object(schedule.subprocess, 'run', return_value=timer):
+            schedule.publish_health(self.ad)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+        return self.read(path)
+
+    def test_health_uses_recovery_point_time_and_excludes_private_fields(self):
+        self.assertEqual(self.sample()['state'], 'never')
+        report = self.job()
+        report['hint'] = 'private diagnostic'
+        schedule.save(self.ad, report)
+        expected = dict(state='success', timer=True, snapshot=int(NOW - 45 * 60), max_age_hours=24)
+        self.assertEqual(self.sample(), expected)
+        self.policy['max_age_hours'] = 12
+        self.transfer.side_effect = OSError
+        self.job(1)
+        self.assertEqual(self.sample(False), dict(expected, state='failed', timer=False, max_age_hours=12))
+
+    def test_health_after_reboot_and_during_backup(self):
+        schedule.save(self.ad, dict(version=1, state='running'))
+        self.assertEqual(self.sample()['state'], 'interrupted')
+        self.assertFalse(schedule.LOCK.exists())
+        with schedule.locked(schedule.LOCK):
+            self.assertEqual(self.sample()['state'], 'running')
+
+    def test_health_replaces_success_on_missing_policy_or_invalid_report(self):
+        report = self.job()
+        self.assertEqual(self.sample()['state'], 'success')
+        with patch.object(self.ad, 'read_json', side_effect=FileNotFoundError):
+            self.assertEqual(self.sample(), {'state': 'disabled'})
+        for change in ({'verified': False}, {'state': 'private text'}, {'last_success': None}, {'version': 2}):
+            schedule.save(self.ad, dict(report, **change))
+            self.assertEqual(self.sample(), {'state': 'unavailable'})
+        self.status.write_text('invalid')
+        self.assertEqual(self.sample(), {'state': 'unavailable'})

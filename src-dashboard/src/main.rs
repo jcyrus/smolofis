@@ -10,6 +10,7 @@ mod admin_worker;
 mod audit;
 mod audit_archive;
 mod auth;
+mod backup_health;
 mod config;
 mod console;
 mod directory;

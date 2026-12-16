@@ -847,9 +847,9 @@ mod tests {
         let response: serde_json::Value =
             serde_json::from_str(&response.text().await.unwrap()).unwrap();
         let checks = response["checks"].as_array().unwrap();
-        assert_eq!(checks.len(), 3);
+        assert_eq!(checks.len(), 4);
         assert_eq!(response["state"]["services"].as_array().unwrap().len(), 3);
-        for (check, id) in checks.iter().zip(["directory", "smb", "runner"]) {
+        for (check, id) in checks.iter().zip(["directory", "smb", "runner", "backup"]) {
             assert_eq!(check["id"], id);
             assert_eq!(check.as_object().unwrap().len(), 4);
         }
@@ -857,6 +857,11 @@ mod tests {
         let state: serde_json::Value = serde_json::from_str(&state.text().await.unwrap()).unwrap();
         assert_eq!(state["services"].as_array().unwrap().len(), 3);
         assert!(state.get("office_checks").is_none());
+        assert!(state.get("backup").is_none() && state.get("checks").is_none());
+        for page in ["/console", "/console/services"] {
+            let page = server.request(page, &cookie).await.text().await.unwrap();
+            assert!(page.contains(r#"data-office-service="backup""#));
+        }
     }
 
     #[tokio::test]

@@ -39,6 +39,14 @@
     <div><span class="status status-on-wallpaper" data-phase-label>{{ phase_label }}</span><h2 id="office-status-title" data-phase-title>{{ phase_title }}</h2><p data-phase-detail>{{ phase_detail }}</p><a class="button primary" href="/console/services">View service health<svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a></div>
     <div class="status-facts"><div><span>Service checks</span><strong><span data-online>{{ online }}</span> of <span data-total>{{ total }}</span> online</strong></div><div><span>Server uptime</span><strong data-uptime>{{ uptime }}</strong></div></div>
   </section>
+  {% if let Some(check) = backup %}
+  <section class="backup-summary" data-office-checks data-office-service="backup" data-health="{{ check.health }}" aria-labelledby="backup-heading">
+    <svg class="icon" aria-hidden="true"><use href="#icon-storage"/></svg>
+    <div><h2 id="backup-heading">Off-host backups <span class="status" role="status" data-office-status>{{ check.label }}</span></h2>
+      <p data-office-detail>{{ check.detail }}</p></div>
+    <a class="text-link" href="/console/services#office-checks-title">Service health<svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
+  </section>
+  {% endif %}
   <section class="section" aria-labelledby="office-tools"><div class="section-heading"><h2 id="office-tools">Manage your office</h2></div>
     <div class="task-grid">
       <a class="task" href="/console/shares"><span class="task-icon folder"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg></span><h3>Shared folders</h3><p>Team files and who can use them.</p><span class="task-state">{% if share_controls %}Manage folders{% else %}{% match shares %}{% when crate::shares::Inventory::Ready with (_) %}Inventory available{% when crate::shares::Inventory::Unavailable %}Inventory unavailable{% when crate::shares::Inventory::Disconnected %}Not connected{% endmatch %}{% endif %}</span><svg class="icon task-arrow" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
@@ -72,7 +80,7 @@
   <section aria-labelledby="office-checks-title" data-office-checks>
     <div class="section-heading service-list-heading"><h2 id="office-checks-title">Office services</h2><span data-office-check-state role="status"></span></div>
     <div class="service-list">
-      {% for (id, name, role, icon) in [("directory", "Office directory", "Office sign-in", "people"), ("smb", "SMB", "Local file sharing", "folder"), ("runner", "Gitea runner", "Automated jobs", "gitea")] %}
+      {% for (id, name, role, icon) in [("directory", "Office directory", "Office sign-in", "people"), ("smb", "SMB", "Local file sharing", "folder"), ("runner", "Gitea runner", "Automated jobs", "gitea"), ("backup", "Off-host backups", "Scheduled office recovery points", "storage")] %}
       <details class="service" data-office-service="{{ id }}" data-health="pending">
         <summary><span class="tool-icon"><svg class="icon" aria-hidden="true"><use href="#icon-{{ icon }}"/></svg></span><span class="service-name"><strong>{{ name }}</strong><span>{{ role }}</span></span><span class="status" data-office-status>Checking</span><svg class="icon disclosure" aria-hidden="true"><use href="#icon-chevron"/></svg></summary>
         <div class="service-details">

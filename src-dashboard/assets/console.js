@@ -261,6 +261,12 @@
 
   function markOfficeChecksUnavailable() {
     if (!officeChecks) return;
+    if (officeChecks.matches(".backup-summary")) {
+      officeChecks.dataset.health = "unknown";
+      text("[data-office-status]", "Unavailable");
+      text("[data-office-detail]", "Could not refresh backup status. Check the local backup report.");
+      return;
+    }
     text("[data-office-check-state]", hasOfficeResults ? "Showing last results" : "Checks unavailable");
     if (!hasOfficeResults) {
       officeRows.forEach((row) => { row.dataset.health = "unknown"; });
@@ -272,7 +278,7 @@
   function renderOfficeChecks(checks) {
     const byId = new Map(Array.isArray(checks) ? checks.map((check) => [check?.id, check]) : []);
     const services = officeRows.map((row) => byId.get(row.dataset.officeService));
-    if (checks?.length !== officeRows.length || services.some((service) => !service
+    if (byId.size !== checks?.length || services.some((service) => !service
       || !["online", "offline", "pending", "unknown"].includes(service.health)
       || typeof service.label !== "string" || typeof service.detail !== "string")) {
       markOfficeChecksUnavailable();
