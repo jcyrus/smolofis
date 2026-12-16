@@ -161,8 +161,9 @@ not collect files from another server.
 
 For a planned outage covering the native directory, Gitea and one joined
 file server, see [coordinated office backup and recovery](docs/office-recovery.md).
-This opt-in workflow requires a dedicated member connection and separate
-retention on both hosts.
+This opt-in workflow requires a dedicated member connection.
+[Encrypted off-host storage](docs/office-recovery.md#encrypted-off-host-storage)
+can retain verified pairs and recover both backup trees before a live restore.
 
 ---
 

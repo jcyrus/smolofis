@@ -142,7 +142,8 @@ class OfficeRestore:
         manifest = ad.read_json(self.source / 'office.json', limit=2048, private=True)
         self.reference = manifest['member']
         require(manifest['version'] == 1 and manifest['name'] == name
-                and manifest['settings'] == settings_hash(server)
+                and HEX.fullmatch(manifest['settings'])
+                and (server is None or manifest['settings'] == settings_hash(server))
                 and set(self.reference) == {'set', 'domain_sid', 'timestamp', 'sha256'}
                 and self.reference['domain_sid'] == sid and HEX.fullmatch(self.reference['set'])
                 and STAMP.fullmatch(self.reference['timestamp']) and HEX.fullmatch(self.reference['sha256']),

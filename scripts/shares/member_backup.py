@@ -218,7 +218,8 @@ def office_request(member):
     require(len(data) <= 1024, 'Oversized office request')
     request = json.loads(data, object_pairs_hook=member.unique)
     keys = {'action', 'set', 'domain_sid'}
-    require(isinstance(request, dict) and request.get('action') in ('backup', 'confirm', 'verify', 'restore'),
+    require(isinstance(request, dict) and request.get('action') in
+            ('backup', 'confirm', 'verify', 'restore', 'vault-store', 'vault-fetch'),
             'Unknown office request')
     if request['action'] != 'backup':
         keys.update(('timestamp', 'sha256'))
@@ -230,13 +231,19 @@ def office_request(member):
     return request
 
 
-def office_restore(member, request, server, policy, shares, owner, stage):
-    source = BACKUPS / request['timestamp']
+def checked_index(member, request, server, source):
     index = read_index(member, source)
     require(index.get('office') == request['set'] and index['member'] == server
             and hashlib.sha256((source / 'index.json').read_bytes()).hexdigest() == request['sha256'],
             'Wrong member or recovery set')
-    folders = index['folders']
+    require({entry.name for entry in source.iterdir()} == set(index['folders']) | {'index.json'},
+            'Unexpected member backup layout')
+    return index['folders']
+
+
+def office_restore(member, request, server, policy, shares, owner, stage):
+    source = BACKUPS / request['timestamp']
+    folders = checked_index(member, request, server, source)
     require(folders and {p.name for p in member.ROOT.iterdir()} <= folders.keys()
             and shares.keys() == {name for name, item in folders.items() if item['groups'] is not None},
             'Folder inventory changed')
@@ -274,7 +281,7 @@ def office_restore(member, request, server, policy, shares, owner, stage):
 
 def execute(member, request):
     office = office_request(member) if request.action == 'office' else None
-    if request.action == 'backup' or (office and office['action'] == 'backup'):
+    if request.action == 'backup' or (office and office['action'] in ('backup', 'vault-fetch')):
         member.trusted(BACKUPS.parent, directory=True)
         BACKUPS.mkdir(mode=0o700, exist_ok=True)
     private(member, BACKUPS)
@@ -291,7 +298,17 @@ def execute(member, request):
     owner = member.file_owner()
     if office:
         require(server['sids'][1].split()[-1] == office['domain_sid'], 'Wrong office domain')
-        if office['action'] == 'backup':
+        if office['action'] in ('vault-store', 'vault-fetch'):
+            import office_vault
+
+            def validate(source):
+                folders = checked_index(member, office, server, source)
+                for name, item in folders.items():
+                    require(fingerprint(source / name, owner) == item['sha256'], 'Member integrity failure')
+                return folders
+
+            office_vault.member_transfer(member, office, BACKUPS / office['timestamp'], validate)
+        elif office['action'] == 'backup':
             stamp, digest = backup(member, server, policy, shares, owner, office=office['set'])
             office.update(timestamp=stamp, sha256=digest)
         else:

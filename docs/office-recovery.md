@@ -77,8 +77,8 @@ and its matching member directory under `/var/backups/smolofis-shares`.
 The member timestamp in `office.json` may differ from the appliance name.
 The manifest binds a random set ID, domain SID, Gitea settings digest,
 archive hashes and member index digest. It detects mismatches and corruption.
-Use only trusted backups. Retention and off-host copies for these sets are
-manual. Preserve numeric IDs, modes, timestamps, ACLs and extended attributes.
+Use only trusted backups. Local retention remains manual. Preserve numeric IDs,
+modes, timestamps, ACLs and extended attributes.
 The nightly job and `smolofis-backup push` cover the ordinary backup tree only.
 
 ## Restore a complete set
@@ -122,3 +122,95 @@ Check the appliance's `member-uncertain` record against the member index and
 the selected manifest. Inspect the live and displaced trees and the directory
 journal. Resolve each host's state before clearing staging directories or
 retrying. Do not assume a failed operation left both hosts unchanged.
+
+## Encrypted off-host storage
+
+The optional `office-vault` commands use Restic over SFTP on a third machine.
+The appliance and member send their own snapshots directly to separate
+repositories. Run commands on the original appliance as root. Use the
+maintenance window above for `store` and `fetch`. Keep the member reachable
+with SMB stopped and Winbind running. Listing and retention contact the
+storage server directly. None of these commands starts or stops services.
+
+### Provision the vault
+
+1. On a separate storage server create two SFTP-only accounts,
+   `smolofis-vault` and `smolofis-member-vault`. Give each a separate
+   chroot with a writable private home. Each repository uses the relative
+   path `office` under that home. Enable only public-key authentication,
+   disable forwarding and shell access, and restrict source addresses.
+   Authorize a dedicated appliance public key on both accounts. Authorize
+   the member's own dedicated key only on `smolofis-member-vault`.
+2. Install Restic on the Debian 13 member. Install the current member helpers
+   and `scripts/directory/office_vault.py` in `/usr/local/lib/smolofis` as
+   `office_vault.py` with root ownership and mode 0644. The appliance image
+   includes Restic and the helper.
+3. Provision the following root-owned mode 0600 files in `/etc/smolofis`.
+   Generate two independent random repository passwords and keep offline
+   copies along with the appliance and member recovery information. The
+   ordinary configuration backup excludes `office-vault-*`. Loss of the
+   passwords can make the snapshots unrecoverable.
+
+   | File | Hosts | Contents |
+   | --- | --- | --- |
+   | `office-vault-address` | Both | Storage server IPv4 address on port 22 |
+   | `office-vault-known-hosts` | Both | OpenSSH entry for that IP verified at the storage server console |
+   | `office-vault-key` | Both | Each host's own dedicated SSH private key |
+   | `office-vault-password` | Appliance only | Appliance repository password, at least 32 random characters |
+   | `office-vault-member-password` | Both | Member repository password, at least 32 random characters |
+
+4. Initialize each new repository once. For existing repositories, use
+   `list` to check access. The appliance can manage both repositories, so
+   keep an additional independent storage-side copy protected from deletion
+   by the upload credentials.
+
+   ```sh
+   sudo smolofis-backup office-vault init member
+   sudo smolofis-backup office-vault init appliance
+   ```
+
+### Store and fetch a recovery point
+
+After `office-backup`, use its appliance timestamp. Allow free space on each
+host for a full verification restore beside its own backup directory.
+
+```sh
+sudo smolofis-backup office-vault store 20261216T030000Z
+sudo smolofis-backup office-vault list
+```
+
+Each host restores its upload into temporary storage, verifies the contents
+and metadata, and marks the snapshot verified. Listings pair the two verified
+snapshots by set ID and restrict appliance records to this machine. Failed
+uploads can leave unverified or unpaired snapshots. These do not count toward
+retention. Check repository and host access, then retry the same timestamp.
+
+To refill missing backup trees on the original hosts, run the following.
+
+```sh
+sudo smolofis-backup office-vault fetch 20261216T030000Z
+sudo smolofis-backup office-list
+```
+
+Fetch validates both copies, refuses to overwrite conflicting local data and
+publishes the appliance copy after the member confirms its copy. A failed
+transfer can leave a verified member copy in place. Retry after resolving
+the failure. Live services and files remain unchanged. To replace live data,
+follow [restore a complete set](#restore-a-complete-set) separately.
+
+### Retention
+
+Preview a policy before applying it. The example keeps the seven newest
+complete recovery points by appliance UTC timestamp. Choose a positive count
+for your site. Retention is explicit and never expires local snapshots.
+
+```sh
+sudo smolofis-backup office-vault prune --keep 7
+sudo smolofis-backup office-vault prune --keep 7 --yes
+```
+
+The confirmed command reads and checks both repositories, rechecks the list
+and removes only the selected snapshot IDs, appliance first. It can take much
+longer than listing. A missing peer or ambiguous timestamp blocks pruning.
+An interruption between repositories may leave an extra member snapshot.
+Inspect that snapshot against the surviving set IDs before any manual cleanup.
