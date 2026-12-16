@@ -1,0 +1,17 @@
+[Unit]
+Description=Verify and retain encrypted office backups
+Wants=network-online.target
+After=network-online.target smolofis-infrastructure.service
+RequiresMountsFor=/etc/smolofis /var/lib/smolofis
+ConditionPathIsMountPoint=/etc/smolofis
+ConditionPathIsMountPoint=/var/lib/smolofis
+ConditionPathExists=/etc/smolofis/office-vault-schedule.json
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/local/bin/smolofis-backup office-vault run
+TimeoutStartSec=infinity
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

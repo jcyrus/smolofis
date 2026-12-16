@@ -1,0 +1,12 @@
+[Unit]
+Description=Schedule opted-in office backup transfers
+ConditionPathIsMountPoint=/etc/smolofis
+ConditionPathExists=/etc/smolofis/office-vault-schedule.json
+
+[Timer]
+OnCalendar=*-*-* 01:00:00
+Persistent=false
+Unit=smolofis-office-vault.service
+
+[Install]
+WantedBy=timers.target

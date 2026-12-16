@@ -82,6 +82,13 @@ class RetentionTests(unittest.TestCase):
         self.client.run.assert_called_once_with('check', '--read-data')
         self.client.peer.run.assert_called_once_with('check', '--read-data')
 
+    def test_scheduled_retention_requires_the_newest_verified_set(self):
+        for expected in [('20261216T000001Z', f'{1:064x}'), ('20261216T000003Z', 'f' * 64)]:
+            with self.assertRaises(ValueError):
+                self.client.prune(DEVICE, 1, True, expected=expected)
+        self.client.run.assert_not_called()
+        self.client.peer.run.assert_not_called()
+
     def test_first_repository_failure_preserves_member_copies(self):
         self.client.run.side_effect = [None, OSError]
         with self.assertRaises(OSError):

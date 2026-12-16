@@ -647,13 +647,14 @@ def main():
     if args.command == 'office-vault':
         sys.path.insert(0, '/usr/local/lib/smolofis')
         import office_vault
-        office_vault.execute(sys.modules[__name__], args.vault_args)
-        return 0
+        return office_vault.execute(sys.modules[__name__], args.vault_args) or 0
     plan = validate_plan(read_json(PLAN))
     if args.command in ('office-backup', 'office-restore'):
         sys.path.insert(0, '/usr/local/lib/smolofis')
         import office_recovery
-        office_recovery.execute(sys.modules[__name__], plan, args)
+        name = office_recovery.execute(sys.modules[__name__], plan, args)
+        if name:
+            print(name)
         return 0
     if args.command in ('restore-directory', 'verify-snapshot'):
         sys.path.insert(0, '/usr/local/lib/smolofis')

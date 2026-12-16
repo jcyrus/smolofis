@@ -350,6 +350,7 @@ install -o root -g root -m 0644 "${SCRIPT_DIR}/directory/offboarding.py" \
     "${SCRIPT_DIR}/directory/directory_recovery.py" \
     "${SCRIPT_DIR}/directory/office_recovery.py" \
     "${SCRIPT_DIR}/directory/office_vault.py" \
+    "${SCRIPT_DIR}/directory/office_schedule.py" \
     "${SCRIPT_DIR}/directory/offboarding-runner.py" "${SCRIPT_DIR}/directory/gitea_browser.py" \
     "${ROOTFS}/usr/local/lib/smolofis/"
 install -o root -g root -m 0755 "${SCRIPT_DIR}/sample-runner-health.sh" \
@@ -364,6 +365,8 @@ install -o root -g root -m 0644 \
     "${REPO_ROOT}/config/systemd/smolofis-installer.service" \
     "${REPO_ROOT}/config/systemd/smolofis-backup.service" \
     "${REPO_ROOT}/config/systemd/smolofis-backup.timer" \
+    "${REPO_ROOT}/config/systemd/smolofis-office-vault.service" \
+    "${REPO_ROOT}/config/systemd/smolofis-office-vault.timer" \
     "${REPO_ROOT}/config/systemd/smolofis-panel.service" \
     "${REPO_ROOT}/config/systemd/smolofis-runner-health.service" \
     "${REPO_ROOT}/config/systemd/smolofis-runner-health.timer" \
@@ -514,6 +517,7 @@ systemctl --root="${ROOTFS}" enable \
     smolofis-tailscale-connect.service \
     smolofis-console-autostart.timer \
     smolofis-backup.timer \
+    smolofis-office-vault.timer \
     smolofis-update-verify.service \
     smolofis-live-mdns.service \
     smolofis-lockdown.service \

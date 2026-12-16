@@ -127,10 +127,11 @@ retrying. Do not assume a failed operation left both hosts unchanged.
 
 The optional `office-vault` commands use Restic over SFTP on a third machine.
 The appliance and member send their own snapshots directly to separate
-repositories. Run commands on the original appliance as root. Use the
-maintenance window above for `store` and `fetch`. Keep the member reachable
-with SMB stopped and Winbind running. Listing and retention contact the
-storage server directly. None of these commands starts or stops services.
+repositories. Run commands on the original appliance as root. The current
+member helper can upload a completed backup with SMB online. Use the
+maintenance window above for `fetch`. Both commands need a reachable member,
+Winbind and the directory. Listing and retention contact the storage server
+directly.
 
 ### Provision the vault
 
@@ -202,7 +203,7 @@ follow [restore a complete set](#restore-a-complete-set) separately.
 
 Preview a policy before applying it. The example keeps the seven newest
 complete recovery points by appliance UTC timestamp. Choose a positive count
-for your site. Retention is explicit and never expires local snapshots.
+for your site. Off-host retention never expires local snapshots.
 
 ```sh
 sudo smolofis-backup office-vault prune --keep 7
@@ -214,3 +215,82 @@ and removes only the selected snapshot IDs, appliance first. It can take much
 longer than listing. A missing peer or ambiguous timestamp blocks pruning.
 An interruption between repositories may leave an extra member snapshot.
 Inspect that snapshot against the surviving set IDs before any manual cleanup.
+
+## Schedule off-host backups
+
+The optional timer runs daily at 01:00 appliance local time. It skips missed
+runs so booting during office hours cannot start a late capture. The existing
+03:00 nightly job runs independently. Leave enough time for the upload,
+verification and retention checks. Both jobs use the maintenance lock and
+cannot run together.
+
+First verify a manual upload and fetch on disposable data. Install the
+matching member helper on the file server. The timer is packaged and enabled
+but stays inactive without a schedule file. On the appliance, create
+`/etc/smolofis/office-vault-schedule.json` as a root-owned mode 0600 file.
+The following example opts into uploads and previews retention.
+
+```json
+{"version":1,"mode":"upload","max_age_hours":36,"keep":7,"prune":false}
+```
+
+Choose a mode according to when clients may be interrupted.
+
+- **upload** selects the newest local coordinated backup. It reads only saved
+  files on the member. Users can keep working. Continue to create recovery
+  points with `office-backup` during maintenance windows. Uploading an older
+  snapshot again does not make its data newer.
+- **capture** creates and uploads a fresh coordinated recovery point. Arrange
+  the [maintenance window](#maintenance-window) before every run. The directory
+  briefly restarts. The job requires the console, worker, Gitea, runner and SMB
+  file service to be stopped and leaves those services stopped. It refuses
+  active writers it can detect. Operators remain responsible for isolation,
+  service restarts and local disk capacity.
+
+All five fields are required. Set `max_age_hours` and `keep` to positive
+integers. A missing, future-dated or stale recovery point fails the job.
+Choose an age limit that reflects how often the office needs new data.
+Set `prune` to `true` only after reviewing a manual retention preview.
+Deletion requires the uploaded timestamp and set ID to match the newest
+verified pair. The [retention checks](#retention) apply on every deletion.
+Local snapshots still need separate retention on both machines.
+
+Start the timer after creating the policy. The timer checks for it on each
+boot. To test the exact policy immediately, start the service in a suitable
+window. A manual run can expire snapshots if pruning is enabled.
+
+```sh
+sudo systemctl start smolofis-office-vault.timer
+systemctl list-timers smolofis-office-vault.timer
+sudo systemctl start smolofis-office-vault.service
+sudo smolofis-backup office-vault status
+```
+
+To suspend future runs, stop the timer and move the schedule file out of
+`/etc/smolofis`. Let any active service finish. The policy is excluded from
+ordinary configuration backup and restore along with the vault credentials.
+
+### Check failures
+
+The service exits unsuccessfully on failure. Review the last report and
+system journal locally.
+
+```sh
+sudo smolofis-backup office-vault status
+sudo journalctl -u smolofis-office-vault.service --no-pager -n 30
+```
+
+The status command reads the root-only report at
+`/var/lib/smolofis/office-vault-status.json`. It returns a nonzero exit
+status for a failed or interrupted run. Times are Unix seconds and snapshot
+names are UTC. Monitor the timer and the age of `last_success.snapshot`
+as well as the job result. A skipped timer event cannot write a report.
+
+The report identifies the current or failed phase, retains the last complete
+success, and records whether the upload was verified before a retention
+failure. A configured preview reports the number of candidates without
+deleting them. Inspect both hosts after an interrupted run. Check repository
+access and remaining pairs before retrying a retention failure. For a
+failed transfer after capture, use `office-vault store` with the recorded
+timestamp to retry only that transfer. Reports and journal messages stay
+on the appliance. No email or external notification is configured.
