@@ -858,6 +858,10 @@ cleanup() {
     rm -rf "$work" "$tls"
 }
 trap cleanup EXIT
+/usr/bin/python3 -I /usr/local/lib/smolofis/directory-bootstrap.py backup > "$work/offline.tar.gz"
+tar -dzf "$work/offline.tar.gz" -C / var/lib/smolofis/directory/domain/private/sam.ldb
+if systemctl is-active --quiet "$unit"; then exit 1; fi
+echo 'PASS: offline directory snapshot kept the service stopped'
 ip addr add 192.168.254.10/32 dev smolofis-adtest
 ip link set smolofis-adtest up
 printf '192.168.254.10 %s\n' "$hostname" >> /etc/hosts
@@ -935,6 +939,7 @@ test "$previous" = "$(smolofis-backup list | tail -n 1)"
 test -z "$(find "$backups" -maxdepth 1 -name '.partial-*' -print -quit)"
 if ! systemctl start smolofis-backup.service; then
     journalctl -b --no-pager -u smolofis-backup.service -n 30 >&2
+    systemctl show -p ActiveState,Result,ExecMainCode,ExecMainStatus,MainPID,ControlPID "$unit" >&2
     exit 1
 fi
 systemctl is-active --quiet "$unit"
@@ -965,10 +970,7 @@ assert any('security.NTACL' in os.listxattr(path) for path in root.rglob('sysvol
 PY
 echo 'PASS: directory contention refused, scheduled snapshot preserved identity, TLS and SYSVOL ACLs, and DNS/LDAPS restarted'
 systemctl stop "$unit"
-/usr/bin/python3 -I /usr/local/lib/smolofis/directory-bootstrap.py backup > "$work/offline.tar.gz"
-tar -dzf "$work/offline.tar.gz" -C / var/lib/smolofis/directory/domain/private/sam.ldb
 if systemctl is-active --quiet "$unit"; then exit 1; fi
-echo 'PASS: offline directory snapshot kept the service stopped'
 EOF
 wait_gitea
 assert_directory_services_masked

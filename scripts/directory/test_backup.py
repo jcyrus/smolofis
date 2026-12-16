@@ -48,7 +48,7 @@ class DirectoryBackupTests(unittest.TestCase):
     def command(self, args, **options):
         self.assertTrue(options['check'])
         if args[0] == '/usr/bin/tar':
-            self.assertEqual(self.state, 'inactive')
+            self.assertIn(self.state, ('inactive', 'failed'))
             self.events.append('tar')
             self.archive = args
             if self.fault == 'tar':
@@ -58,12 +58,16 @@ class DirectoryBackupTests(unittest.TestCase):
             return
         self.assertEqual(args[0], '/usr/bin/systemctl')
         self.assertEqual(args[-1], directory.DIRECTORY_UNIT)
+        if args[1] == 'show' and 'ExecMainStatus' in args[2]:
+            return subprocess.CompletedProcess(args, 0, self.stop_properties)
         if args[1] == 'show':
             return subprocess.CompletedProcess(args, 0, self.state)
         self.events.append(args[1])
         if self.fault == args[1]:
             raise subprocess.CalledProcessError(1, args)
         self.state = {'start': 'active', 'stop': 'inactive'}[args[1]]
+        if args[1] == 'stop' and hasattr(self, 'stop_properties'):
+            self.state = 'failed'
 
     def test_running_restores_after_unlock_and_includes_policy(self):
         self.tls.mkdir()
@@ -80,15 +84,30 @@ class DirectoryBackupTests(unittest.TestCase):
         self.assertEqual(self.events, ['lock', 'tar', 'unlock'])
         self.assertNotIn(str(self.tls)[1:], self.archive)
 
+    def test_only_expected_samba_exit_after_our_stop_is_accepted(self):
+        expected = ('ActiveState=failed\nResult=exit-code\nExecMainCode=1\n'
+                    'ExecMainStatus=127\nMainPID=0\nControlPID=0\n')
+        self.stop_properties = expected
+        with patch('sys.stderr'):
+            directory.archive_directory({})
+        self.assertEqual(self.events, ['lock', 'stop', 'tar', 'unlock', 'start'])
+        for old, new in [('127', '1'), ('MainPID=0', 'MainPID=51'), ('exit-code', 'timeout')]:
+            with self.subTest(old=old):
+                self.events.clear()
+                self.stop_properties = expected.replace(old, new)
+                with patch('sys.stderr'), self.assertRaises(ValueError):
+                    directory.archive_directory({})
+                self.assertEqual(self.events, ['lock', 'stop', 'unlock', 'start'])
+
     def test_incomplete_directory_refused_before_stop(self):
         directory.status_unlocked.return_value = {'phase': 'failed'}
-        with self.assertRaises(ValueError):
+        with patch('sys.stderr'), self.assertRaises(ValueError):
             directory.archive_directory({})
         self.assertEqual(self.events, ['lock', 'unlock'])
 
     def test_uncertain_state_does_not_change_service(self):
         for state in ('failed', 'activating', 'deactivating', ''):
-            with self.subTest(state=state), self.assertRaises(ValueError):
+            with self.subTest(state=state), patch('sys.stderr'), self.assertRaises(ValueError):
                 self.state = state
                 directory.archive_directory({})
         self.assertEqual(self.events, ['lock', 'unlock'] * 4)
