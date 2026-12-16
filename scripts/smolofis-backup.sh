@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# smolofis-backup — back up Gitea, Coolify, device secrets and standalone SMB.
+# smolofis-backup — back up Gitea, Coolify, device secrets, standalone SMB and native AD.
 #
 # Gitea and deployed apps are stopped briefly so that their databases are copied
 # consistently, which keeps a restore to a single tar extract. Backups
@@ -27,6 +27,9 @@ readonly PUSH_KEY="/etc/smolofis/identity/backup_ed25519"
 readonly SMB_SERVICE=smolofis-standalone-smb
 readonly SMB_CONFIG=etc/smolofis/standalone-smb
 readonly SMB_DATA="${STATE_ROOT}/standalone-smb"
+readonly DIRECTORY_DATA="${STATE_ROOT}/directory"
+readonly DIRECTORY_EXCLUDES=(--exclude=etc/smolofis/directory-plan.json
+    --exclude=etc/smolofis/directory-tls --exclude=etc/smolofis/managed-groups.json)
 
 log() { printf '[smolofis-backup] %s\n' "$*"; }
 die() { printf '[smolofis-backup] ERROR: %s\n' "$*" >&2; exit 1; }
@@ -119,15 +122,43 @@ archive_smb() (
     fi
 )
 
+archive_directory() (
+    umask 077
+    cd "$1"
+    log "archiving the office directory (directory sign-in pauses briefly)"
+    /usr/bin/python3 -I /usr/local/lib/smolofis/directory-bootstrap.py backup > directory.tar.gz
+    # Verify the complete compressed stream and archive structure after service recovery.
+    gzip -t directory.tar.gz
+    tar -tzf directory.tar.gz >/dev/null
+    sha256sum directory.tar.gz > directory.tar.gz.sha256
+)
+
 run_backup() (
     lock_gitea
     local name
+    local -a config_excludes=()
     name="$(date -u +%Y%m%dT%H%M%SZ)"
     # Keep partial available to the exit trap if a backup step fails.
-    partial="${BACKUP_ROOT}/.partial-${name}"
-    install -d -m 0700 "${BACKUP_ROOT}" "${partial}"
+    install -d -m 0700 "${BACKUP_ROOT}"
+    partial="$(mktemp -d "${BACKUP_ROOT}/.partial-${name}.XXXXXXXX")"
     STOPPED_APPS=""
-    trap 'start_apps; docker start smolofis-gitea >/dev/null 2>&1 || true; rm -rf "${partial}"' EXIT
+    restart_gitea=0
+    cleanup_backup() {
+        start_apps
+        if (( restart_gitea )); then
+            docker start smolofis-gitea >/dev/null 2>&1 || log "could not restart Gitea"
+        fi
+        rm -rf -- "${partial}"
+    }
+    trap cleanup_backup EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
+    if [[ -e "${DIRECTORY_DATA}" || -L "${DIRECTORY_DATA}" ]]; then
+        archive_directory "${partial}"
+        config_excludes=("${DIRECTORY_EXCLUDES[@]}")
+    fi
 
     log "dumping the Coolify database"
     docker exec smolofis-coolify-db pg_dump -U coolify -Fc coolify > "${partial}/coolify-db.dump"
@@ -135,18 +166,20 @@ run_backup() (
     log "archiving Coolify files and device configuration"
     tar -czf "${partial}/coolify-files.tar.gz" --exclude=coolify/db --exclude=coolify/redis \
         --exclude=coolify/backups -C "${STATE_ROOT}" coolify
-    tar -czf "${partial}/config.tar.gz" --exclude="${SMB_CONFIG}" \
+    tar -czf "${partial}/config.tar.gz" --exclude="${SMB_CONFIG}" "${config_excludes[@]}" \
         --exclude='etc/smolofis/.smb-restore.*' -C / etc/smolofis
 
     archive_app_volumes "${partial}/app-volumes.tar.gz"
     archive_smb "${partial}/standalone-smb.tar.gz"
 
     log "archiving Gitea (stopped briefly)"
+    restart_gitea=1
     docker stop smolofis-gitea >/dev/null
     tar -czf "${partial}/gitea.tar.gz" -C "${STATE_ROOT}" gitea
     docker start smolofis-gitea >/dev/null
+    restart_gitea=0
 
-    mv "${partial}" "${BACKUP_ROOT}/${name}"
+    mv -T "${partial}" "${BACKUP_ROOT}/${name}"
     trap - EXIT
     exec 9>&-
 
@@ -272,10 +305,17 @@ restore_smb() (
 
 run_restore() (
     local name="${1:-}" source
+    local -a config_excludes=()
     source="${BACKUP_ROOT}/${name}"
     [[ -n "${name}" && -f "${source}/gitea.tar.gz" ]] || die "no such backup: ${name:-<none>}"
     [[ "${2:-}" == "--yes" ]] || die "this replaces current data; pass --yes to confirm"
     lock_gitea
+    # The ordinary application restore must not pair an old plan or TLS set
+    # from a legacy config archive with a different live directory database.
+    if [[ -e "${DIRECTORY_DATA}" || -L "${DIRECTORY_DATA}" || -e "${source}/directory.tar.gz" ]]; then
+        log "application restore only; office directory data and settings will not be restored"
+        config_excludes=("${DIRECTORY_EXCLUDES[@]}")
+    fi
 
     # Keep these in subshell scope so EXIT can use them after the function unwinds.
     staging="$(mktemp -d "${STATE_ROOT}/.gitea-restore.XXXXXXXX")"
@@ -309,7 +349,7 @@ run_restore() (
         log "staging the standalone SMB archive"
         stage_smb_restore "${source}/standalone-smb.tar.gz"
     fi
-    tar -xzf "${source}/config.tar.gz" -C "${staging}"
+    tar -xzf "${source}/config.tar.gz" "${config_excludes[@]}" -C "${staging}"
     [[ -d "${staged_config}" && ! -L "${staged_config}" ]] || die "invalid staged device configuration"
     install -m 0644 /usr/share/smolofis/docker-compose.yml "${staged_config}/docker-compose.yml"
     if ! unshare --mount --propagation private bash -ec '
@@ -330,7 +370,7 @@ run_restore() (
     docker stop smolofis-gitea-runner smolofis-gitea smolofis-coolify >/dev/null
 
     log "restoring device configuration"
-    tar -xzf "${source}/config.tar.gz" --exclude="${SMB_CONFIG}" -C /
+    tar -xzf "${source}/config.tar.gz" --exclude="${SMB_CONFIG}" "${config_excludes[@]}" -C /
 
     log "restoring Gitea and Coolify files"
     if [[ -e "${current_gitea}" || -L "${current_gitea}" ]]; then

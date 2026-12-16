@@ -1,7 +1,7 @@
-# Triggered nightly by smolofis-backup.timer. Gitea stops for a short time.
+# Triggered nightly by smolofis-backup.timer. Active directory service pauses briefly.
 
 [Unit]
-Description=SmolOfis backup of Gitea, Coolify and device secrets
+Description=SmolOfis backup of applications, device secrets, standalone SMB and office directory
 Documentation=https://github.com/jcyrus/smolofis
 Requires=docker.service
 After=docker.service smolofis-infrastructure.service

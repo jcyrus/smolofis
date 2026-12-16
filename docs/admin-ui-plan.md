@@ -179,6 +179,7 @@ See [prototype protocol](identity-prototype.md).
 
 ## M6 — Appliance lifecycle
 
+- [x] [PR #41](https://github.com/jcyrus/smolofis/pull/41) merged as `afa8039`. [Installed-image checks](https://github.com/jcyrus/smolofis/actions/runs/49212972798) verified Office access through fresh SMB sessions on standalone and directory-backed servers, standalone restore and read exceptions across signed update and rollback. Administration remains opt-in.
 - [ ] Persist identities, shares, permissions, and service mappings across reboot/upgrades.
 - [ ] Consistent backup/restore of directory, shared files/ACLs, and Gitea.
 - [x] Invalidate restored browser sessions and remembered logins before exposing restored Gitea to clients (2026-11-28).

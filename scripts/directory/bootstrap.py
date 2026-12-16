@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare an offline native AD data tree. No service, DNS or host configuration changes."""
+"""Prepare, validate, manage and snapshot the appliance's native AD directory."""
 import argparse
 import contextlib
 import fcntl
@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import signal
 import socket
 import ssl
 import stat
@@ -31,6 +32,7 @@ LOCK = ROOT / '.directory-bootstrap.lock'
 TLS = Path('/etc/smolofis/directory-tls')
 MANAGED_ACCOUNT = 'SmolOfis-managed office account'
 MANAGED_GROUPS = Path('/etc/smolofis/managed-groups.json')
+DIRECTORY_UNIT = 'smolofis-directory.service'
 PRIVATE_NETWORKS = tuple(ipaddress.IPv4Network(value) for value in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'))
 
 
@@ -274,6 +276,70 @@ def summary(state):
     return {'schema': 1, 'operation_id': state['operation_id'],
             'phase': 'interrupted' if state['phase'] == 'preparing' else state['phase'],
             'service_started_by_command': False, 'dns_changed_by_command': False}
+
+
+def service_state():
+    result = subprocess.run(['/usr/bin/systemctl', 'show', '--property=ActiveState', '--value', DIRECTORY_UNIT],
+                            check=True, capture_output=True, text=True, timeout=10)
+    return result.stdout.strip()
+
+
+def snapshot_paths(plan, running):
+    require(status_unlocked(plan)['phase'] == 'prepared', 'Directory is incomplete')
+    trusted(BASE / 'domain/etc/smb.conf')
+    trusted(BASE / 'domain/private/sam.ldb')
+    paths = [BASE, PLAN]
+    if running or os.path.lexists(TLS):
+        trusted(TLS, directory=True, private=True)
+        for name in ('ca.pem', 'cert.pem', 'key.pem'):
+            trusted(TLS / name, private=True)
+        paths.append(TLS)
+    if os.path.lexists(MANAGED_GROUPS):
+        trusted(MANAGED_GROUPS)
+        paths.append(MANAGED_GROUPS)
+    return paths
+
+
+def archive_directory(plan):
+    # stdout must be a newly created private file in the backup staging tree.
+    target = os.fstat(1)
+    require(stat.S_ISREG(target.st_mode) and target.st_uid == 0 and target.st_nlink == 1
+            and target.st_size == 0 and stat.S_IMODE(target.st_mode) == 0o600, 'Unsafe archive output')
+
+    def interrupted(*_):
+        raise InterruptedError('Directory backup interrupted')
+
+    restart = False
+    handlers = {sig: signal.signal(sig, interrupted) for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)}
+    try:
+        # Preparation, account writes and the unit's start preflight take this lock too.
+        with lock(create=False):
+            state = service_state()
+            require(state in ('active', 'inactive'), 'Directory service state is uncertain')
+            paths = snapshot_paths(plan, state == 'active')
+            if state == 'active':
+                restart = True
+                subprocess.run(['/usr/bin/systemctl', 'stop', DIRECTORY_UNIT],
+                               check=True, stdout=subprocess.DEVNULL, timeout=150)
+            require(service_state() == 'inactive', 'Directory did not stop')
+            subprocess.run(['/usr/bin/tar', '--numeric-owner', '--acls', '--xattrs', '--xattrs-include=*',
+                            '-czf', '-', '-C', '/', '--', *(str(path.relative_to('/')) for path in paths)],
+                           check=True)
+    finally:
+        # ExecStartPre needs the directory lock. Release it before restarting.
+        for sig in handlers:
+            signal.signal(sig, signal.SIG_IGN)
+        try:
+            if restart:
+                subprocess.run(['/usr/bin/systemctl', 'start', DIRECTORY_UNIT],
+                               check=True, stdout=subprocess.DEVNULL, timeout=150)
+                require(service_state() == 'active', 'Directory did not restart')
+        except Exception:
+            print('Directory restart failed. Check smolofis-directory.service immediately.', file=sys.stderr)
+            raise
+        finally:
+            for sig, handler in handlers.items():
+                signal.signal(sig, handler)
 
 
 def check_runtime(plan):
@@ -536,7 +602,7 @@ def change_managed_account(domain, directory, guid, username, password, action, 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('prepare', 'status', 'runtime-check', 'runtime-probe', 'account-create', 'account-reset', 'account-disable', 'group-add', 'group-remove', 'offboarding-check'))
+    parser.add_argument('command', choices=('prepare', 'status', 'backup', 'runtime-check', 'runtime-probe', 'account-create', 'account-reset', 'account-disable', 'group-add', 'group-remove', 'offboarding-check'))
     args = parser.parse_args()
     require(os.geteuid() == 0, 'Local root access required')
     os.umask(0o077)
@@ -545,6 +611,9 @@ def main():
     filesystem = subprocess.run(['/usr/bin/findmnt', '-n', '-o', 'FSTYPE', '--mountpoint', str(ROOT)], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
     require(filesystem in ('ext4', 'xfs', 'btrfs'), 'Validated native ACL-capable data filesystem required')
     plan = validate_plan(read_json(PLAN))
+    if args.command == 'backup':
+        archive_directory(plan)
+        return 0
     if args.command in ('account-create', 'account-reset', 'account-disable', 'group-add', 'group-remove', 'offboarding-check'):
         return change_account(plan, args.command)
     if args.command == 'runtime-check':
@@ -568,7 +637,9 @@ if __name__ == '__main__':
     try:
         raise SystemExit(main())
     except Exception:
-        if len(sys.argv) == 2 and sys.argv[1] in ('runtime-check', 'runtime-probe'):
+        if sys.argv[1:] == ['backup']:
+            print('Directory backup failed. Check service health, directory state, lock and storage.', file=sys.stderr)
+        elif len(sys.argv) == 2 and sys.argv[1] in ('runtime-check', 'runtime-probe'):
             print('Directory runtime check failed; inspect the prepared state, address, DNS and LDAPS material.', file=sys.stderr)
         else:
             print('Directory bootstrap refused or incomplete; inspect protected setup state and prerequisites.', file=sys.stderr)

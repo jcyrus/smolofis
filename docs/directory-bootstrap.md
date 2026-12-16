@@ -69,8 +69,7 @@ its secret or directory identity. A changed plan, foreign machine identity,
 unsafe control file, unknown existing directory, missing artifact or interrupted
 attempt is refused. Failure retains private partial evidence. After SIGKILL,
 status reports `interrupted` without rewriting the underlying `preparing`
-record. No operation is automatically replayed, no data is automatically deleted,
-and no recovery or archive command is implemented yet.
+record. No operation is automatically replayed and no data is automatically deleted.
 
 The summary's `service_started_by_command` and `dns_changed_by_command` describe
 the command's effects. They are not live service-health claims. A prepared data
@@ -145,8 +144,48 @@ The retained console enrollment still verified against the restored directory.
 The fixture preserved the guest resolver, hosts file, and global Samba
 configuration and stopped the directory at the end.
 
-Automatic certificate renewal, production access, and integration with the
-appliance backup command remain pending.
+Automatic certificate renewal and production access remain pending.
+
+## Nightly directory backup
+
+`sudo smolofis-backup run` and the nightly service use the same backup path.
+If the local directory data tree is absent, the backup format is unchanged.
+Otherwise the command checks the prepared state and its binding to the plan
+and appliance while holding the lock used by local directory changes. A busy
+lock, an incomplete setup or an uncertain service state prevents publication.
+
+For an active directory, allow a brief interruption to directory DNS,
+sign-ins and new client connections. The job stops the directory, archives
+the offline tree, releases the lock and starts the unit again. The start
+includes the unit's LDAPS and DNS probes. A stopped directory stays stopped,
+including a prepared directory awaiting its first TLS installation.
+
+The backup folder contains `directory.tar.gz` and `directory.tar.gz.sha256`.
+The archive uses paths relative to the appliance root. It contains the
+directory data tree, including account and group databases, SYSVOL, native
+ACLs, extended attributes, numeric ownership, bootstrap state and administrator
+secret. It also contains the plan, directory TLS material and managed group
+policy when configured. Protect all copies as credentials.
+
+From a completed backup folder, check the archive without extracting it.
+
+```sh
+sha256sum --check directory.tar.gz.sha256
+gzip -t directory.tar.gz
+tar -tzf directory.tar.gz >/dev/null
+```
+
+If the job fails, inspect `journalctl -u smolofis-backup.service` and
+`systemctl status smolofis-directory.service`. A failed archive still triggers
+a restart attempt for a previously active directory. After a hard interruption,
+check service state before retrying. Unpublished `.partial-*` folders may remain.
+
+The application restore command skips the directory snapshot. When a directory
+is present, it also skips the plan, TLS directory and managed group policy in
+older configuration archives. Other device configuration, including console
+settings, still follows the application restore flow. Check enrollment and
+service mappings before reopening administration. This same-appliance snapshot
+does not cover files on a separate Samba member or automate controller replacement.
 
 ## Acceptance — 2026-11-12
 
