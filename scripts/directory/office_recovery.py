@@ -126,7 +126,7 @@ def backup(ad, root, server, sid):
         run('/usr/bin/sync', '-f', stage)
         stage.rename(destination)
         ad.sync_directory(root)
-        print(name)
+        return name
     finally:
         if stage.exists():
             shutil.rmtree(stage)
@@ -188,7 +188,7 @@ def execute(ad, plan, args):
     require(ad.directory_running(), 'Office recovery requires the directory online')
     state = ad.read_json(ad.STATE, limit=4096, private=True)
     if args.command == 'office-backup':
-        backup(ad, root, server, state['domain_sid'])
+        return backup(ad, root, server, state['domain_sid'])
     else:
         office = OfficeRestore(ad, root, args.name, server, state['domain_sid'])
         directory.restore(ad, plan, args.name, office)

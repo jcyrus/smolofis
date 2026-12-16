@@ -1,5 +1,6 @@
 """Same-device recovery tests using temporary files, without systemd or live data."""
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stderr
+from io import StringIO
 from pathlib import Path
 import signal
 import subprocess
@@ -48,6 +49,14 @@ class LayoutTests(unittest.TestCase):
         with patch('os.path.lexists', return_value=True), patch.object(recovery, 'run', return_value=b'{"locked":true}') as run:
             recovery.check_enrollment(ad, True)
         run.assert_called_once_with(recovery.ADMIN, 'console-status')
+
+    def test_malformed_console_report_identifies_command_without_leaking_output(self):
+        for command in ('console-status', 'console-setup-check'):
+            for payload in (b'', b'private diagnostic\n{"locked":true}', b'\xff'):
+                error = StringIO()
+                with self.subTest(command=command, payload=payload), redirect_stderr(error), self.assertRaises(ValueError):
+                    recovery.console_report(command, payload)
+                self.assertEqual(error.getvalue(), f'{command} returned invalid JSON ({len(payload)} bytes).\n')
 
 
 class TransactionTests(unittest.TestCase):

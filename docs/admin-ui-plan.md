@@ -179,6 +179,7 @@ See [prototype protocol](identity-prototype.md).
 
 ## M6 — Appliance lifecycle
 
+- [x] [PR #46](https://github.com/jcyrus/smolofis/pull/46) merged as `cc11cc8`. [Installed recovery tests](https://github.com/jcyrus/smolofis/actions/runs/49780878959) verified encrypted SFTP retrieval and complete recovery after both hosts lost access to their original snapshots.
 - [x] [PR #44](https://github.com/jcyrus/smolofis/pull/44) merged as `a360571`. [Installed member tests](https://github.com/jcyrus/smolofis/actions/runs/49736989168) restored managed and retained folders, verified ACLs and extended attributes, and checked write, read and denied SMB access.
 - [x] [PR #45](https://github.com/jcyrus/smolofis/pull/45) merged as `7c94cb4`. [BIOS and UEFI](https://github.com/jcyrus/smolofis/actions/runs/49759649844) exercised coordinated directory, member and Gitea recovery over pinned SSH.
 - [ ] Validate [coordinated office recovery](office-recovery.md) with production mappings and an independent off-host copy.

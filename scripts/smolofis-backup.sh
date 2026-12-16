@@ -18,7 +18,7 @@
 #   sudo smolofis-backup restore-directory <name> --yes
 #   sudo smolofis-backup office-backup|office-list
 #   sudo smolofis-backup office-restore <name> --yes
-#   sudo smolofis-backup office-vault {init|list|store|fetch|prune}
+#   sudo smolofis-backup office-vault {init|list|store|fetch|prune|run|status}
 
 set -euo pipefail
 
@@ -410,7 +410,8 @@ case "${1:-}" in
     list) find "${BACKUP_ROOT}" -mindepth 1 -maxdepth 1 -type d -name '20*' -printf '%f\n' 2>/dev/null | sort ;;
     restore) run_restore "${2:-}" "${3:-}" ;;
     office-vault)
-        lock_gitea
+        # Run records contention itself. Status is readable during maintenance.
+        if [[ ${2:-} != run && ${2:-} != status ]]; then lock_gitea; fi
         exec /usr/bin/python3 -I /usr/local/lib/smolofis/directory-bootstrap.py "$@"
         ;;
     office-list)
@@ -434,7 +435,7 @@ case "${1:-}" in
     *)
         echo "usage: smolofis-backup run|list|push|push-key|restore <name> --yes|restore-directory <name> --yes" >&2
         echo "       smolofis-backup office-backup|office-list|office-restore <name> --yes" >&2
-        echo "       smolofis-backup office-vault {init|list|store|fetch|prune}" >&2
+        echo "       smolofis-backup office-vault {init|list|store|fetch|prune|run|status}" >&2
         exit 2
         ;;
 esac

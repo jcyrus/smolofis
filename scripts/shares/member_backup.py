@@ -293,7 +293,10 @@ def execute(member, request):
     member.trusted(member.ROOT, directory=True)
     stage = member.ROOT / '.member-restore'
     check_mounts(member.ROOT, BACKUPS)
-    offline()
+    # Upload reads only the private, previously sealed snapshot. The member
+    # lock still excludes concurrent backup, recovery and share edits.
+    if not office or office['action'] != 'vault-store':
+        offline()
     server, policy, shares = identity(member)
     owner = member.file_owner()
     if office:

@@ -131,9 +131,13 @@ class Vault:
                 'Restored snapshot differs from source')
         self.run('tag', '--add', READY, snapshot)
 
-    def prune(self, machine, keep, confirmed):
+    def prune(self, machine, keep, confirmed, *, expected=None):
         require(keep > 0, 'Keep at least one complete recovery set')
         _, pairs = self.inventory(machine)
+        if expected is not None:
+            name, key = expected
+            require(name == max(pairs, default=None) and pairs[name][0] == key,
+                    'Latest upload does not match the newest verified pair')
         expired = sorted(pairs)[:-keep]
         for name in expired:
             print('Expire' if confirmed else 'Would expire', name, flush=True)
@@ -145,6 +149,7 @@ class Vault:
             # orphan member copy, never a published set missing its member.
             self.run('forget', '--prune', *(pairs[name][1] for name in expired))
             self.peer.run('forget', '--prune', *(pairs[name][2] for name in expired))
+        return len(expired)
 
 
 def member_transfer(member, request, source, validate):
@@ -162,7 +167,8 @@ def member_transfer(member, request, source, validate):
 def arguments(argv):
     parser = argparse.ArgumentParser(prog='smolofis-backup office-vault', allow_abbrev=False)
     actions = parser.add_subparsers(dest='action', required=True)
-    actions.add_parser('list')
+    for action in ('list', 'run', 'status'):
+        actions.add_parser(action)
     actions.add_parser('init').add_argument('repository', choices=('appliance', 'member'))
     for action in ('store', 'fetch'):
         actions.add_parser(action).add_argument('name')
@@ -173,9 +179,10 @@ def arguments(argv):
 
 
 def execute(ad, argv):
-    import office_recovery as office
-
     args = arguments(argv)
+    if args.action in ('run', 'status'):
+        import office_schedule
+        return office_schedule.execute(ad, args.action)
     machine = ad.machine_digest()
     vault = Vault(ad)
     if args.action == 'init':
@@ -188,6 +195,13 @@ def execute(ad, argv):
         for name in sorted(vault.inventory(machine)[1]):
             print(name)
         return
+    transfer(ad, args, vault, machine)
+    print(args.name)
+
+
+def transfer(ad, args, vault, machine):
+    import office_recovery as office
+
     require(STAMP.fullmatch(args.name), 'Invalid office timestamp')
     root = ad.ROOT / 'office-backups'
     root.mkdir(mode=0o700, exist_ok=True)
@@ -210,6 +224,7 @@ def execute(ad, argv):
         reference, _ = validate(source)
         office.contact(ad, 'vault-store', reference)
         vault.store(source, reference['set'], validate, machine)
+        return reference['set']
     else:
         key, snapshot, _ = vault.inventory(machine)[1][args.name]
 
@@ -220,4 +235,3 @@ def execute(ad, argv):
 
         vault.retrieve(snapshot, source, fetch, publish=True,
                        before_publish=lambda result: office.contact(ad, 'vault-fetch', result[0]))
-    print(args.name)

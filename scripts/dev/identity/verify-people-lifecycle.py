@@ -212,7 +212,7 @@ def office_member(password, hostname='office-files', username=TARGET):
                     '-v', f'{WORK}/member.conf:/etc/samba/smb.conf:ro',
                     '-v', '/usr/local/bin/smolofis-admin:/usr/local/bin/smolofis-admin:ro',
                     '-v', '/usr/local/lib/smolofis:/usr/local/lib/smolofis:ro',
-                    'smolofis-office:ci', 'sleep', '600').decode().strip()
+                    'smolofis-office:ci', 'sleep', '1200').decode().strip()
     try:
         execute = ('docker', 'exec', '-i', member_id)
         run(*execute, 'net', 'ads', 'join', '--no-dns-updates', '-S', DIRECTORY_HOST, '-U', 'Administrator',
@@ -246,15 +246,27 @@ def verify_offsite(files, stamp, command, refused):
     # Third host, no bind mounts, only the encrypted repository survives the
     # drill's removal of both snapshots from their original backup trees.
     vault = run('docker', 'run', '-d', '--hostname', 'office-vault',
-                'smolofis-office:ci', 'sleep', '600').decode().strip()
+                'smolofis-office:ci', 'sleep', '1200').decode().strip()
     key, hosts, secret, peer_secret, address = [
         CONFIG / ('office-vault-' + suffix)
         for suffix in ('key', 'known-hosts', 'password', 'member-password', 'address')]
-    paths = [key, key.with_suffix('.pub'), hosts, secret, peer_secret, address]
+    schedule = CONFIG / 'office-vault-schedule.json'
+    unit = 'smolofis-office-vault.service'
+    timer = 'smolofis-office-vault.timer'
+    dropin = Path('/run/systemd/system') / (timer + '.d')
+    paths = [key, key.with_suffix('.pub'), hosts, secret, peer_secret, address, schedule]
     assert all(not os.path.lexists(path) for path in paths)
+    assert not dropin.exists() and systemctl('is-enabled', timer).strip() == b'enabled'
+    assert systemctl('show', '--property=ActiveState', '--value', timer).strip() == b'inactive'
 
     def script(container, text, data=b''):
         return run('docker', 'exec', '-i', container, 'bash', '-ec', text, input=data)
+
+    def status():
+        result = subprocess.run(['smolofis-backup', 'office-vault', 'status'], capture_output=True, timeout=10)
+        data = json.loads(result.stdout)
+        assert result.returncode == int(data['state'] in ('failed', 'interrupted')), data
+        return data
 
     try:
         ip = run('docker', 'inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}',
@@ -289,7 +301,24 @@ def verify_offsite(files, stamp, command, refused):
             script(files, 'umask 077; cat > /etc/smolofis/' + path.name, path.read_bytes())
         command('office-vault', 'init', 'member')
         command('office-vault', 'init', 'appliance')
-        assert command('office-vault', 'store', stamp) == stamp
+        assert json.loads(command('office-vault', 'status'))['state'] == 'never'
+        # Run the real timer once without waiting for the daily calendar event.
+        policy = dict(version=1, mode='upload', keep=1, max_age_hours=24, prune=False)
+        write_json(schedule, policy)
+        dropin.mkdir()
+        (dropin / 'fixture.conf').write_text('[Timer]\nOnCalendar=\nOnActiveSec=2s\nAccuracySec=1s\n')
+        script(files, 'smbd; sleep 2; smbcontrol smbd ping')
+        systemctl('daemon-reload')
+        systemctl('start', timer)
+        for _ in range(150):
+            report = status()
+            if report['state'] not in ('running', 'never'):
+                break
+            time.sleep(2)
+        systemctl('stop', timer)
+        assert report['state'] == 'success' and report['verified'] and report['snapshot'] == stamp, report
+        script(files, 'smbcontrol smbd ping; smbcontrol smbd shutdown; sleep 2')
+        print('PASS: opted-in vault timer verified a recent backup with SMB online')
         assert command('office-vault', 'list') == stamp
         assert not command('office-vault', 'prune', '--keep', '1')
         refused('office-vault', 'prune', '--keep', '0', '--yes')
@@ -300,13 +329,38 @@ def verify_offsite(files, stamp, command, refused):
         refused('office-restore', stamp, '--yes')
         saved = secret.read_bytes()
         secret.write_text(secrets.token_hex(32))
+        result = subprocess.run(['systemctl', 'start', unit], capture_output=True, timeout=120)
+        assert result.returncode != 0
+        receipt = status()
+        assert receipt['state'] == 'failed' and receipt['phase'] == 'repository', receipt
+        assert receipt['last_success'] == report['last_success'] and not receipt['verified']
+        journal = run('journalctl', '-b', '--no-pager', '-u', unit)
+        assert b'Office vault failed during repository' in journal
+        assert all(value not in journal + json.dumps(receipt).encode()
+                   for value in (secret.read_bytes(), saved, peer_secret.read_bytes()))
+        print('PASS: failed scheduled transfer reported a safe phase and preserved the last verified success')
         refused('office-vault', 'fetch', stamp)
         assert not source.exists()
         secret.write_bytes(saved)
         assert command('office-vault', 'fetch', stamp) == stamp
         assert stamp in command('office-list').splitlines()
         print('PASS: encrypted SFTP recovery rejected a wrong password and repopulated both missing backup trees')
+        command('office-restore', stamp, '--yes')
+        schedule.write_text(json.dumps(dict(policy, mode='capture', prune=True)))
+        result = subprocess.run(['systemctl', 'start', unit], timeout=360)
+        captured = status()
+        assert result.returncode == 0 and captured['state'] == 'success' and captured['snapshot'] > stamp, captured
+        assert captured['retention_candidates'] == 1 and captured['prune']
+        assert command('office-vault', 'list') == captured['snapshot']
+        assert stamp in command('office-list').splitlines()
+        write_json(WORK / 'vault-report.json', captured)
+        print('PASS: scheduled capture verified a fresh pair, expired only the previous remote pair and kept local data')
     finally:
+        systemctl('stop', timer)
+        if dropin.exists():
+            (dropin / 'fixture.conf').unlink(missing_ok=True)
+            dropin.rmdir()
+            systemctl('daemon-reload')
         for path in paths:
             path.unlink(missing_ok=True)
         run('docker', 'rm', '-f', vault)
@@ -399,7 +453,6 @@ def check_office_recovery():
             assert not (DOMAIN.parents[1] / '.directory-recovery').exists()
             script('mv /root/saved-index "$(echo /var/backups/smolofis-shares/*)/index.json"')
             verify_offsite(files, stamp, command, refused)
-            command('office-restore', stamp, '--yes')
             assert probe.read_text() == 'original'
             assert not (DOMAIN.parents[1] / '.directory-recovery').exists()
             script("""
@@ -813,6 +866,10 @@ def prepare(tls):
 
 
 def verify(recover):
+    report = DOMAIN.parents[1] / 'office-vault-status.json'
+    assert report.stat().st_mode & 0o777 == 0o600
+    assert json.loads(report.read_text()) == json.loads((WORK / 'vault-report.json').read_text())
+    print('PASS: private scheduled backup report survived boot')
     expected = json.loads((WORK / 'expected.json').read_text())
     interrupted = expected['interrupted']
     before = json.loads(run(PANEL, '--operation-list', str(JOURNAL)))['operations']

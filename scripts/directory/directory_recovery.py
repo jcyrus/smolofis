@@ -120,11 +120,20 @@ def validate_stage(ad, plan, data, config, running):
     sync_mounts(data, config)
 
 
+def console_report(command, output):
+    try:
+        return json.loads(output)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        # Never include console output or credentials in recovery diagnostics.
+        print(f'{command} returned invalid JSON ({len(output)} bytes).', file=sys.stderr)
+        raise
+
+
 def check_enrollment(ad, running):
     path = ad.PLAN.parent / 'panel-enrollment.json'
     if not os.path.lexists(path):
         return
-    status = json.loads(run(ADMIN, 'console-status'))
+    status = console_report('console-status', run(ADMIN, 'console-status'))
     if status['locked']:
         return  # Recovery never unlocks a locked console.
     config = path.parent / 'panel-auth.json'
@@ -141,7 +150,10 @@ def check_enrollment(ad, running):
             command = ['/usr/bin/unshare', '--mount', '--propagation', 'private', '/bin/bash', '-ec',
                        'mount --bind "$1" /etc/hosts; exec "$2" console-setup-check', '_', hosts, ADMIN]
         result = subprocess.run(command, capture_output=True, timeout=30)
-        passed = {item['id'] for item in json.loads(result.stdout)['checks'] if item['passed']}
+        if result.returncode not in (0, 1):
+            result.check_returncode()
+        report = console_report('console-setup-check', result.stdout)
+        passed = {item['id'] for item in report['checks'] if item['passed'] is True}
         require({'device_enrollment', 'directory_reader_and_group'} <= passed, 'Console verification failed')
 
 

@@ -164,6 +164,10 @@ file server, see [coordinated office backup and recovery](docs/office-recovery.m
 This opt-in workflow requires a dedicated member connection.
 [Encrypted off-host storage](docs/office-recovery.md#encrypted-off-host-storage)
 can retain verified pairs and recover both backup trees before a live restore.
+The [optional daily schedule](docs/office-recovery.md#schedule-off-host-backups)
+uploads recent backups with SMB online or captures a new pair during an
+arranged maintenance window. Check the last result with
+`sudo smolofis-backup office-vault status`.
 
 ---
 

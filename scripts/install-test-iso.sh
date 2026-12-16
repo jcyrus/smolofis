@@ -1024,7 +1024,10 @@ rmdir "$override"
 systemctl daemon-reload
 echo 'PASS: failed replacement startup returned prior files, membership, policy and running directory'
 
-smolofis-backup restore-directory "$latest" --yes
+# Exercise the enrollment probe with diagnostics enabled. Its stdout must
+# remain one JSON document even when the setup check logs a message.
+RUST_LOG=smolofis_panel::setup=debug smolofis-backup restore-directory "$latest" --yes
+echo 'PASS: directory recovery parsed the console report with debug logging enabled'
 systemctl is-active --quiet "$unit"
 test ! -e "$data/post-backup"
 test "$enrollment" = "$(sha256sum "$config/panel-enrollment.json")"

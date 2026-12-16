@@ -300,6 +300,10 @@ pub async fn command() -> Result<()> {
     };
     report.add("private_transport_prerequisites", tailnet, "Join the intended production tailnet, enable HTTPS certificates, and leave existing Serve/Funnel configuration untouched and empty.");
     report.finish();
+    tracing::debug!(
+        passed = report.prerequisites_passed,
+        "console setup check completed"
+    );
     println!("{}", serde_json::to_string(&report)?);
     anyhow::ensure!(
         report.prerequisites_passed,
