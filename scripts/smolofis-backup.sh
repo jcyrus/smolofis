@@ -18,6 +18,7 @@
 #   sudo smolofis-backup restore-directory <name> --yes
 #   sudo smolofis-backup office-backup|office-list
 #   sudo smolofis-backup office-restore <name> --yes
+#   sudo smolofis-backup office-vault {init|list|store|fetch|prune}
 
 set -euo pipefail
 
@@ -174,6 +175,7 @@ run_backup() (
     tar -czf "${partial}/coolify-files.tar.gz" --exclude=coolify/db --exclude=coolify/redis \
         --exclude=coolify/backups -C "${STATE_ROOT}" coolify
     tar -czf "${partial}/config.tar.gz" --exclude="${SMB_CONFIG}" "${config_excludes[@]}" \
+        --exclude='etc/smolofis/office-vault-*' \
         --exclude='etc/smolofis/.smb-restore.*' -C / etc/smolofis
 
     archive_app_volumes "${partial}/app-volumes.tar.gz"
@@ -377,7 +379,7 @@ run_restore() (
     docker stop smolofis-gitea-runner smolofis-gitea smolofis-coolify >/dev/null
 
     log "restoring device configuration"
-    tar -xzf "${source}/config.tar.gz" --exclude="${SMB_CONFIG}" "${config_excludes[@]}" -C /
+    tar -xzf "${source}/config.tar.gz" --exclude="${SMB_CONFIG}" --exclude='etc/smolofis/office-vault-*' "${config_excludes[@]}" -C /
 
     log "restoring Gitea and Coolify files"
     if [[ -e "${current_gitea}" || -L "${current_gitea}" ]]; then
@@ -407,6 +409,10 @@ case "${1:-}" in
     run) run_backup ;;
     list) find "${BACKUP_ROOT}" -mindepth 1 -maxdepth 1 -type d -name '20*' -printf '%f\n' 2>/dev/null | sort ;;
     restore) run_restore "${2:-}" "${3:-}" ;;
+    office-vault)
+        lock_gitea
+        exec /usr/bin/python3 -I /usr/local/lib/smolofis/directory-bootstrap.py "$@"
+        ;;
     office-list)
         if [[ -d "${STATE_ROOT}/office-backups" ]]; then
             find "${STATE_ROOT}/office-backups" -mindepth 1 -maxdepth 1 -type d -name '20*' -printf '%f\n' | sort
@@ -428,6 +434,7 @@ case "${1:-}" in
     *)
         echo "usage: smolofis-backup run|list|push|push-key|restore <name> --yes|restore-directory <name> --yes" >&2
         echo "       smolofis-backup office-backup|office-list|office-restore <name> --yes" >&2
+        echo "       smolofis-backup office-vault {init|list|store|fetch|prune}" >&2
         exit 2
         ;;
 esac

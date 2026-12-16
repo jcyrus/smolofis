@@ -180,7 +180,8 @@ See [prototype protocol](identity-prototype.md).
 ## M6 — Appliance lifecycle
 
 - [x] [PR #44](https://github.com/jcyrus/smolofis/pull/44) merged as `a360571`. [Installed member tests](https://github.com/jcyrus/smolofis/actions/runs/49736989168) restored managed and retained folders, verified ACLs and extended attributes, and checked write, read and denied SMB access.
-- [ ] Validate [coordinated office recovery](office-recovery.md) with production mappings and an off-host copy.
+- [x] [PR #45](https://github.com/jcyrus/smolofis/pull/45) merged as `7c94cb4`. [BIOS and UEFI](https://github.com/jcyrus/smolofis/actions/runs/49759649844) exercised coordinated directory, member and Gitea recovery over pinned SSH.
+- [ ] Validate [coordinated office recovery](office-recovery.md) with production mappings and an independent off-host copy.
 
 - [x] [PR #43](https://github.com/jcyrus/smolofis/pull/43) merged as `8347b85`. [BIOS and UEFI recovery tests](https://github.com/jcyrus/smolofis/actions/runs/49730157257) verified corrupt snapshot refusal, rollback after startup failure, and same-appliance recovery of directory identities, memberships, policy and SYSVOL with enrollment retained.
 - [x] [PR #42](https://github.com/jcyrus/smolofis/pull/42) merged as `ffe9945`. [BIOS and UEFI checks](https://github.com/jcyrus/smolofis/actions/runs/49723674364) covered offline and active directory snapshots, checksum, TLS, SYSVOL ACLs and restart through the packaged backup service.

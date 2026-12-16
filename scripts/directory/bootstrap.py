@@ -631,10 +631,12 @@ def change_managed_account(domain, directory, guid, username, password, action, 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     restore = sys.argv[1:2] in (['restore-directory'], ['office-restore'])
-    parser.add_argument('command', choices=('prepare', 'status', 'backup', 'restore-directory', 'verify-snapshot', 'office-backup', 'office-restore', 'runtime-check', 'runtime-probe', 'account-create', 'account-reset', 'account-disable', 'group-add', 'group-remove', 'offboarding-check'))
+    parser.add_argument('command', choices=('prepare', 'status', 'backup', 'restore-directory', 'verify-snapshot', 'office-backup', 'office-restore', 'office-vault', 'runtime-check', 'runtime-probe', 'account-create', 'account-reset', 'account-disable', 'group-add', 'group-remove', 'offboarding-check'))
     if restore:
         parser.add_argument('name')
         parser.add_argument('--yes', action='store_true', required=True)
+    if sys.argv[1:2] == ['office-vault']:
+        parser.add_argument('vault_args', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     require(os.geteuid() == 0, 'Local root access required')
     os.umask(0o077)
@@ -642,6 +644,11 @@ def main():
     trusted(ROOT, directory=True)
     filesystem = subprocess.run(['/usr/bin/findmnt', '-n', '-o', 'FSTYPE', '--mountpoint', str(ROOT)], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
     require(filesystem in ('ext4', 'xfs', 'btrfs'), 'Validated native ACL-capable data filesystem required')
+    if args.command == 'office-vault':
+        sys.path.insert(0, '/usr/local/lib/smolofis')
+        import office_vault
+        office_vault.execute(sys.modules[__name__], args.vault_args)
+        return 0
     plan = validate_plan(read_json(PLAN))
     if args.command in ('office-backup', 'office-restore'):
         sys.path.insert(0, '/usr/local/lib/smolofis')
@@ -682,7 +689,9 @@ if __name__ == '__main__':
     try:
         raise SystemExit(main())
     except Exception:
-        if sys.argv[1:2] in (['office-backup'], ['office-restore']):
+        if sys.argv[1:2] == ['office-vault']:
+            print('Office vault operation failed. Check repository access, recovery set and local storage.', file=sys.stderr)
+        elif sys.argv[1:2] in (['office-backup'], ['office-restore']):
             print('Office operation failed. Keep writers offline and inspect recovery state on both hosts.', file=sys.stderr)
         elif sys.argv[1:2] in (['restore-directory'], ['verify-snapshot']):
             print('Directory recovery failed. Inspect directory state and recovery diagnostics.', file=sys.stderr)

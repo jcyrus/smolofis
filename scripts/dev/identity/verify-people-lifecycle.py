@@ -242,6 +242,76 @@ def office_member(password, hostname='office-files', username=TARGET):
         run('docker', 'rm', '-f', member_id)
 
 
+def verify_offsite(files, stamp, command, refused):
+    # Third host, no bind mounts, only the encrypted repository survives the
+    # drill's removal of both snapshots from their original backup trees.
+    vault = run('docker', 'run', '-d', '--hostname', 'office-vault',
+                'smolofis-office:ci', 'sleep', '600').decode().strip()
+    key, hosts, secret, peer_secret, address = [
+        CONFIG / ('office-vault-' + suffix)
+        for suffix in ('key', 'known-hosts', 'password', 'member-password', 'address')]
+    paths = [key, key.with_suffix('.pub'), hosts, secret, peer_secret, address]
+    assert all(not os.path.lexists(path) for path in paths)
+
+    def script(container, text, data=b''):
+        return run('docker', 'exec', '-i', container, 'bash', '-ec', text, input=data)
+
+    try:
+        ip = run('docker', 'inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}',
+                 vault).strip()
+        address.write_bytes(ip)
+        secret.write_text(secrets.token_hex(32))
+        peer_secret.write_text(secrets.token_hex(32))
+        run('ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', key)
+        member_key = script(files, """
+            cd /etc/smolofis
+            ssh-keygen -q -t ed25519 -N '' -f office-vault-key
+            cat office-vault-key.pub
+        """)
+        public_key = script(vault, """
+            install -d -m 0755 /run/sshd
+            for account in smolofis-vault smolofis-member-vault; do
+                useradd -M -d /data -p '*' -s /bin/sh "$account"
+                install -d -m 0755 "/srv/$account"
+                install -d -o "$account" -m 0700 "/srv/$account/data"
+            done
+            ssh-keygen -A >/dev/null
+            cat > /etc/ssh/smolofis-member-vault.keys
+            head -1 /etc/ssh/smolofis-member-vault.keys > /etc/ssh/smolofis-vault.keys
+            chmod 0644 /etc/ssh/*.keys
+            /usr/sbin/sshd -f /dev/null -o AuthorizedKeysFile=/etc/ssh/%u.keys -o ChrootDirectory=/srv/%u \\
+                -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o 'AllowUsers=smolofis-vault smolofis-member-vault' \\
+                -o 'Subsystem=sftp internal-sftp' -o 'ForceCommand=internal-sftp' -o DisableForwarding=yes
+            cat /etc/ssh/ssh_host_ed25519_key.pub
+        """, key.with_suffix('.pub').read_bytes() + member_key)
+        hosts.write_bytes(ip + b' ' + public_key)
+        for path in (hosts, peer_secret, address):
+            script(files, 'umask 077; cat > /etc/smolofis/' + path.name, path.read_bytes())
+        command('office-vault', 'init', 'member')
+        command('office-vault', 'init', 'appliance')
+        assert command('office-vault', 'store', stamp) == stamp
+        assert command('office-vault', 'list') == stamp
+        assert not command('office-vault', 'prune', '--keep', '1')
+        refused('office-vault', 'prune', '--keep', '0', '--yes')
+        source = DOMAIN.parents[1] / 'office-backups' / stamp
+        source.rename(WORK / 'original-office-copy')
+        script(files, 'mv /var/backups/smolofis-shares/* /root/original-member-copy')
+        assert stamp not in command('office-list').splitlines()
+        refused('office-restore', stamp, '--yes')
+        saved = secret.read_bytes()
+        secret.write_text(secrets.token_hex(32))
+        refused('office-vault', 'fetch', stamp)
+        assert not source.exists()
+        secret.write_bytes(saved)
+        assert command('office-vault', 'fetch', stamp) == stamp
+        assert stamp in command('office-list').splitlines()
+        print('PASS: encrypted SFTP recovery rejected a wrong password and repopulated both missing backup trees')
+    finally:
+        for path in paths:
+            path.unlink(missing_ok=True)
+        run('docker', 'rm', '-f', vault)
+
+
 def check_office_recovery():
     user = 'iso-office-recovery'
     password = 'Aa1!' + secrets.token_urlsafe(27)
@@ -328,6 +398,7 @@ def check_office_recovery():
             assert probe.read_text() == 'changed'
             assert not (DOMAIN.parents[1] / '.directory-recovery').exists()
             script('mv /root/saved-index "$(echo /var/backups/smolofis-shares/*)/index.json"')
+            verify_offsite(files, stamp, command, refused)
             command('office-restore', stamp, '--yes')
             assert probe.read_text() == 'original'
             assert not (DOMAIN.parents[1] / '.directory-recovery').exists()

@@ -178,6 +178,7 @@ class OfficeMemberTests(unittest.TestCase):
                 name: dict(groups=[], sha256='digest') for name in ('one', 'two')}}
             for name in index['folders']:
                 (live / name).write_text('old')
+                (source / name).mkdir()
 
             def swap(a, b):
                 old = b.read_text()
