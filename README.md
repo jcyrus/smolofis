@@ -154,7 +154,10 @@ leaves the native directory database, plan, directory TLS files and managed
 group policy in place. To return accounts, passwords and group memberships
 to a saved point on the same appliance, follow the
 [directory recovery procedure](docs/directory-bootstrap.md#restore-the-local-directory).
-The snapshot excludes files on a separate domain member.
+On a separate Samba domain member, back up managed folders locally during
+an SMB maintenance window. See [member backup and recovery](docs/admin-production-setup.md#member-backup-and-recovery)
+for the separate commands and ACL checks. The nightly appliance job does
+not collect files from another server.
 
 ---
 

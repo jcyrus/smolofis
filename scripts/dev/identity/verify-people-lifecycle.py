@@ -210,6 +210,8 @@ def office_member(password):
     # Join a temporary domain member. Only loopback inside the container serves files.
     member_id = run('docker', 'run', '-d', '--hostname', 'office-files', '--dns', '192.168.254.10',
                     '-v', f'{WORK}/member.conf:/etc/samba/smb.conf:ro',
+                    '-v', '/usr/local/bin/smolofis-admin:/usr/local/bin/smolofis-admin:ro',
+                    '-v', '/usr/local/lib/smolofis:/usr/local/lib/smolofis:ro',
                     'smolofis-office:ci', 'sleep', '600').decode().strip()
     try:
         execute = ('docker', 'exec', '-i', member_id)
@@ -240,10 +242,10 @@ def office_member(password):
         run('docker', 'rm', '-f', member_id)
 
 
-def member_access(member_id, expected):
+def member_access(member_id, expected, share='Office'):
     for operation, permitted in [('get probe /tmp/download', expected != 'none'),
                                  ('put /etc/hostname upload', expected == 'write')]:
-        result = subprocess.run(['docker', 'exec', member_id, 'smbclient', '//127.0.0.1/Office',
+        result = subprocess.run(['docker', 'exec', member_id, 'smbclient', '//127.0.0.1/' + share,
                                  '-A', '/root/target.auth', '-c', operation],
                                 capture_output=True, timeout=20)
         if permitted:
@@ -465,13 +467,20 @@ def exercise(db, tls, passwords, uid):
                 member_access(files, 'read')
                 completed.append(change('group-add', office_form('Allow editing', EDITORS, 'add'), 'group_member_added'))
                 member_access(files, 'write')
+                sids = [str(ndr_unpack(security.dom_sid, entry(db, name)['objectSid'][0]))
+                        for name in (OFFICE_GROUP, EDITORS)]
+                run('docker', 'exec', files, 'bash', '/check-member-backup', 'SMOLOFIS', *sids)
+                member_access(files, 'write', 'reports')
                 completed.append(change('group-remove', office_form('Change to can view', EDITORS, 'remove'), 'group_member_removed'))
                 member_access(files, 'read')
+                member_access(files, 'read', 'reports')
                 office_form('Allow editing', EDITORS, 'add')
                 assert member(db)
                 completed.append(change('group-remove', membership, 'group_member_removed'))
                 assert not member(db)
                 member_access(files, 'none')
+                member_access(files, 'none', 'reports')
+                print('PASS: member recovery preserved files, ACLs, xattrs and fresh SMB write, read and denied access')
             print('PASS: fresh domain member sessions enforce Office viewing, editing and downgrade')
             completed.append(change('account-reset', {**target, 'password': passwords['reset']}, 'password_reset'))
             # Keep the target enabled so a replay of the unfinished add would

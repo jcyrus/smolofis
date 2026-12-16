@@ -164,21 +164,26 @@ def load_shares(policy):
     return data['shares'], previous
 
 
-def storage(name, *, create=False):
-    trusted(ROOT, directory=True)
+def file_owner():
     account = pwd.getpwnam(FILE_OWNER)
     require(account.pw_uid > 0 and account.pw_gid > 0
             and account.pw_shell in ('/usr/sbin/nologin', '/sbin/nologin', '/bin/false'),
             'A dedicated non-login file owner is required')
+    return account.pw_uid, account.pw_gid
+
+
+def storage(name, *, create=False):
+    trusted(ROOT, directory=True)
+    owner = file_owner()
     path = ROOT / name
     if create and not os.path.lexists(path):
         path.mkdir(mode=0o700)
-        os.chown(path, account.pw_uid, account.pw_gid)
+        os.chown(path, *owner)
     info = path.lstat()
     with open('/proc/self/mountinfo') as mounts:
         mounted = any(line.split(' ', 5)[4] == str(path) for line in mounts)
     require(stat.S_ISDIR(info.st_mode) and info.st_dev == ROOT.stat().st_dev and not mounted
-            and (info.st_uid, info.st_gid) == (account.pw_uid, account.pw_gid)
+            and (info.st_uid, info.st_gid) == owner
             and stat.S_IMODE(info.st_mode) == 0o700, 'Share data must be a private managed directory')
 
 
@@ -305,10 +310,16 @@ def remote_input():
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     operations = parser.add_subparsers(dest='action', required=True)
     operations.add_parser('inventory')
     operations.add_parser('remote')
+    operations.add_parser('backup')
+    operations.add_parser('backups')
+    restore = operations.add_parser('restore', allow_abbrev=False)
+    restore.add_argument('timestamp')
+    restore.add_argument('name')
+    restore.add_argument('--yes', action='store_true', required=True)
     for action in ('create', 'set-access', 'unshare'):
         edit = operations.add_parser(action)
         edit.add_argument('name')
@@ -323,6 +334,13 @@ def main():
     body = remote_input() if remote else vars(request)
     action = body['action']
     with locked():
+        if action != 'backups':
+            require(not os.path.lexists(ROOT / '.member-restore'),
+                    'Inspect interrupted member restore before managing shares')
+        if not remote and action in ('backup', 'backups', 'restore'):
+            sys.path.insert(0, '/usr/local/lib/smolofis')
+            import member_backup
+            return member_backup.execute(sys.modules[__name__], request)
         trusted(MAIN)
         policy = load_policy()
         shares, previous = load_shares(policy)

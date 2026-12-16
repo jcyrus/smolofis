@@ -343,6 +343,8 @@ install -o root -g root -m 0644 "${SCRIPT_DIR}/console-autostart.py" \
 install -o root -g root -m 0644 "${SCRIPT_DIR}/shares/standalone.py" "${ROOTFS}/usr/local/lib/smolofis/standalone.py"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/shares/member.py" \
     "${ROOTFS}/usr/local/lib/smolofis/shared-folders-member.py"
+install -o root -g root -m 0644 "${SCRIPT_DIR}/shares/member_backup.py" \
+    "${ROOTFS}/usr/local/lib/smolofis/member_backup.py"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/directory/offboarding.py" \
     "${SCRIPT_DIR}/directory/directory_recovery.py" \
     "${SCRIPT_DIR}/directory/offboarding-runner.py" "${SCRIPT_DIR}/directory/gitea_browser.py" \
