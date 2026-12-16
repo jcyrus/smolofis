@@ -16,6 +16,8 @@
 #   sudo smolofis-backup push-key
 #   sudo smolofis-backup restore <name> --yes
 #   sudo smolofis-backup restore-directory <name> --yes
+#   sudo smolofis-backup office-backup|office-list
+#   sudo smolofis-backup office-restore <name> --yes
 
 set -euo pipefail
 
@@ -405,16 +407,27 @@ case "${1:-}" in
     run) run_backup ;;
     list) find "${BACKUP_ROOT}" -mindepth 1 -maxdepth 1 -type d -name '20*' -printf '%f\n' 2>/dev/null | sort ;;
     restore) run_restore "${2:-}" "${3:-}" ;;
-    restore-directory)
-        [[ $# -eq 3 && "$2" =~ ^[0-9]{8}T[0-9]{6}Z$ && "$3" == --yes ]] \
-            || die "this replaces directory accounts, passwords and groups; use restore-directory <name> --yes"
+    office-list)
+        if [[ -d "${STATE_ROOT}/office-backups" ]]; then
+            find "${STATE_ROOT}/office-backups" -mindepth 1 -maxdepth 1 -type d -name '20*' -printf '%f\n' | sort
+        fi
+        ;;
+    office-backup)
+        [[ $# -eq 1 ]] || die "usage: smolofis-backup office-backup"
         lock_gitea
-        exec /usr/bin/python3 -I /usr/local/lib/smolofis/directory-bootstrap.py restore-directory "$2" --yes
+        exec /usr/bin/python3 -I /usr/local/lib/smolofis/directory-bootstrap.py office-backup
+        ;;
+    restore-directory|office-restore)
+        [[ $# -eq 3 && "$2" =~ ^[0-9]{8}T[0-9]{6}Z$ && "$3" == --yes ]] \
+            || die "this replaces office data; use $1 <name> --yes"
+        lock_gitea
+        exec /usr/bin/python3 -I /usr/local/lib/smolofis/directory-bootstrap.py "$1" "$2" --yes
         ;;
     push) run_push ;;
     push-key) ensure_push_key; cat "${PUSH_KEY}.pub" ;;
     *)
         echo "usage: smolofis-backup run|list|push|push-key|restore <name> --yes|restore-directory <name> --yes" >&2
+        echo "       smolofis-backup office-backup|office-list|office-restore <name> --yes" >&2
         exit 2
         ;;
 esac

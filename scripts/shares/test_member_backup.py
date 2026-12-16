@@ -141,3 +141,60 @@ class MemberBackupTests(unittest.TestCase):
         self.install()
         self.assertEqual(self.file.read_bytes(), b'new')
         self.assertEqual((self.candidate / 'data').read_bytes(), b'old')
+
+
+class OfficeMemberTests(unittest.TestCase):
+    def test_separate_protocol_refuses_paths_and_incomplete_restore(self):
+        import io
+        import json
+        import sys
+        request = {'set': 'b' * 64, 'action': 'backup', 'domain_sid': 'S-1-5-21-1-2-3'}
+
+        def parse(body):
+            frame = io.BytesIO(json.dumps(body).encode())
+            with patch.object(sys, 'stdin', SimpleNamespace(buffer=frame)):
+                return backup.office_request(member)
+
+        self.assertEqual(parse(request), request)
+        for changes in (dict(path='/tmp'), dict(action='remote'), dict(action='restore'),
+                        dict(action='restore', timestamp='../bad', sha256='a' * 64)):
+            with self.assertRaises((ValueError, KeyError)):
+                parse(dict(request, **changes))
+
+    def test_failure_on_second_folder_returns_first_original(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            live = root / 'shares'
+            stage = live / '.member-restore'
+            live.mkdir()
+            adapter = SimpleNamespace(ROOT=live)
+            request = dict(action='restore', timestamp='20261216T000000Z', set='b' * 64)
+            source = root / request['timestamp']
+            source.mkdir()
+            (source / 'index.json').write_bytes(b'index')
+            import hashlib
+            request['sha256'] = hashlib.sha256(b'index').hexdigest()
+            index = {'office': request['set'], 'member': {}, 'folders': {
+                name: dict(groups=[], sha256='digest') for name in ('one', 'two')}}
+            for name in index['folders']:
+                (live / name).write_text('old')
+
+            def swap(a, b):
+                old = b.read_text()
+                b.write_text(a.read_text())
+                a.write_text(old)
+
+            def install(_, name, stage, *args):
+                if name == 'two':
+                    raise ValueError('second folder failure')
+                swap(stage / name, live / name)
+
+            with patch.object(backup, 'BACKUPS', root), patch.object(backup, 'read_index', return_value=index), \
+                    patch.object(backup, 'fingerprint', return_value='digest'), patch.object(backup, 'sync'), \
+                    patch.object(backup, 'copy_verified', side_effect=lambda _, path, *args: path.write_text('new')), \
+                    patch.object(backup, 'exchange', side_effect=swap), patch.object(backup, 'install', side_effect=install):
+                with self.assertRaisesRegex(ValueError, 'second folder'):
+                    backup.office_restore(adapter, request, {}, {}, {'one': [], 'two': []}, None, stage)
+            self.assertEqual((live / 'one').read_text(), 'old')
+            self.assertEqual((live / 'two').read_text(), 'old')
+            self.assertTrue(stage.exists())

@@ -159,6 +159,11 @@ an SMB maintenance window. See [member backup and recovery](docs/admin-productio
 for the separate commands and ACL checks. The nightly appliance job does
 not collect files from another server.
 
+For a planned outage covering the native directory, Gitea and one joined
+file server, see [coordinated office backup and recovery](docs/office-recovery.md).
+This opt-in workflow requires a dedicated member connection and separate
+retention on both hosts.
+
 ---
 
 ## 🌐 Zero-Config Remote Access (Tailscale)

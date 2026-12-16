@@ -206,9 +206,9 @@ def check_office(request, actor, uid):
 
 
 @contextmanager
-def office_member(password):
+def office_member(password, hostname='office-files', username=TARGET):
     # Join a temporary domain member. Only loopback inside the container serves files.
-    member_id = run('docker', 'run', '-d', '--hostname', 'office-files', '--dns', '192.168.254.10',
+    member_id = run('docker', 'run', '-d', '--hostname', hostname, '--dns', '192.168.254.10',
                     '-v', f'{WORK}/member.conf:/etc/samba/smb.conf:ro',
                     '-v', '/usr/local/bin/smolofis-admin:/usr/local/bin/smolofis-admin:ro',
                     '-v', '/usr/local/lib/smolofis:/usr/local/lib/smolofis:ro',
@@ -236,10 +236,117 @@ def office_member(password):
                 sleep 0.2
             done
             exit 1
-        """, input=f'username = {TARGET}\ndomain = SMOLOFIS\npassword = {password}\n'.encode())
+        """, input=f'username = {username}\ndomain = SMOLOFIS\npassword = {password}\n'.encode())
         yield member_id
     finally:
         run('docker', 'rm', '-f', member_id)
+
+
+def check_office_recovery():
+    user = 'iso-office-recovery'
+    password = 'Aa1!' + secrets.token_urlsafe(27)
+    db = samdb()
+    db.newuser(user, password)
+    db.add_remove_group_members(OFFICE_GROUP, [user], True)
+    readers = str(ndr_unpack(security.dom_sid, entry(db, OFFICE_GROUP)['objectSid'][0]))
+    del db
+    key = CONFIG / 'office-member-key'
+    hosts = CONFIG / 'office-member-known-hosts'
+    endpoint = CONFIG / 'office-member.json'
+    probe = DOMAIN.parents[1] / 'gitea/office-probe'
+    containers = ('smolofis-gitea-runner', 'smolofis-gitea')
+    for path in (key, key.with_suffix('.pub'), hosts, endpoint, probe):
+        assert not os.path.lexists(path)
+    run('ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', key)
+    with office_member(password, 'recovery-files', user) as files:
+        def script(text, content=b''):
+            return run('docker', 'exec', '-i', files, 'bash', '-ec', text, input=content)
+
+        address = run('docker', 'inspect', '-f',
+                          '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}', files).decode().strip()
+        write_json(endpoint, {'address': address})
+        script("""
+            install -d -m 0755 /etc/smolofis /srv/smolofis-shares /run/sshd
+            useradd --system --no-create-home --shell /usr/sbin/nologin smolofis-share-data
+            useradd --system -p '*' -M -s /bin/sh smolofis-recovery
+            ssh-keygen -A >/dev/null
+            cat > /etc/ssh/recovery-keys
+            chmod 0644 /etc/ssh/recovery-keys
+            echo 'smolofis-recovery ALL=(root) NOPASSWD: /usr/local/bin/smolofis-admin shared-folders-member office' > /etc/sudoers.d/recovery
+            chmod 0440 /etc/sudoers.d/recovery
+            /usr/sbin/sshd -f /dev/null -o AuthorizedKeysFile=/etc/ssh/recovery-keys \\
+                -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o AllowUsers=smolofis-recovery
+        """, b'restrict,command="sudo -n /usr/local/bin/smolofis-admin shared-folders-member office" ' +
+               key.with_suffix('.pub').read_bytes())
+        pin = address.encode() + b' ' + script('cat /etc/ssh/ssh_host_ed25519_key.pub')
+        hosts.write_bytes(pin)
+        script('umask 077; cat > /etc/smolofis/shared-folders-member.json',
+               json.dumps(dict(version=1, server='recovery-files', domain='SMOLOFIS', group_sids=[readers])).encode())
+        run('docker', 'exec', files, 'smolofis-admin', 'shared-folders-member', 'create',
+            'reports', '--read', readers)
+        script("""
+            smolofis-admin shared-folders-member create privatefiles
+            smbd_path=/srv/smolofis-shares/reports
+            echo original > "$smbd_path/probe"
+            chown --reference="$smbd_path" "$smbd_path/probe"
+            setfacl -m g:12345:r "$smbd_path/probe"
+            smbcontrol smbd shutdown
+            sleep 2
+        """)
+
+        def refused(*args):
+            result = subprocess.run(['smolofis-backup', *args], capture_output=True, timeout=150)
+            assert result.returncode != 0, args
+
+        def command(*args):
+            return subprocess.run(['smolofis-backup', *args], check=True, stdout=subprocess.PIPE,
+                                  timeout=240).stdout.decode().strip()
+
+        previous = command('office-list')
+        refused('office-backup')
+        run('docker', 'stop', *containers)
+        try:
+            hosts.write_bytes(b'')
+            refused('office-backup')
+            assert command('office-list') == previous
+            hosts.write_bytes(pin)
+            probe.write_text('original')
+            stamp = command('office-backup')
+            assert stamp in command('office-list').splitlines()
+            probe.write_text('changed')
+            samdb().add_remove_group_members(OFFICE_GROUP, [user], False)
+            script("""
+                cd /srv/smolofis-shares
+                echo changed > reports/probe
+                setfacl -b reports/probe
+                touch privatefiles/later
+                chown --reference=privatefiles privatefiles/later
+                mv /var/backups/smolofis-shares/*/index.json /root/saved-index
+            """)
+            refused('office-restore', stamp)
+            refused('office-restore', stamp, '--yes')
+            assert probe.read_text() == 'changed'
+            assert not (DOMAIN.parents[1] / '.directory-recovery').exists()
+            script('mv /root/saved-index "$(echo /var/backups/smolofis-shares/*)/index.json"')
+            command('office-restore', stamp, '--yes')
+            assert probe.read_text() == 'original'
+            assert not (DOMAIN.parents[1] / '.directory-recovery').exists()
+            script("""
+                cd /srv/smolofis-shares
+                grep -Fx original reports/probe
+                getfacl -cn reports/probe | grep -Fx 'group:12345:r--'
+                test ! -e privatefiles/later
+                test ! -e .member-restore
+                smbd
+                sleep 2
+            """)
+            member_access(files, 'read', 'reports')
+            print('PASS: coordinated office restore verified SSH pinning, refused incomplete sets and recovered Gitea, membership, member files and ACLs')
+        finally:
+            probe.unlink(missing_ok=True)
+            for path in (key, key.with_suffix('.pub'), hosts, endpoint):
+                path.unlink(missing_ok=True)
+            run('docker', 'start', *reversed(containers))
 
 
 def member_access(member_id, expected, share='Office'):
@@ -679,7 +786,9 @@ if __name__ == '__main__':
                 if change_pause('pause', container):
                     resume.callback(change_pause, 'unpause', container)
             prepare(Path(sys.argv[2]))
+    elif sys.argv[1:] == ['office']:
+        check_office_recovery()
     elif sys.argv[1:] in (['recover'], ['verify']):
         verify(recover=sys.argv[1] == 'recover')
     else:
-        raise SystemExit('usage: verify-people-lifecycle.py prepare TLS-DIR | recover | verify')
+        raise SystemExit('usage: verify-people-lifecycle.py prepare TLS-DIR | office | recover | verify')

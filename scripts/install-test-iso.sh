@@ -1035,6 +1035,7 @@ test ! -e "$config/.directory-recovery"
 test ! -e /var/lib/smolofis/.directory-recovery
 (cd "$backups/$latest" && sha256sum --check directory.tar.gz.sha256)
 echo 'PASS: directory restore recovered account GUID/SID, membership, SYSVOL and policy, and retained console enrollment'
+/usr/bin/python3 -I /var/lib/smolofis/ci-people/check.py office
 rm "$config"/{panel-enrollment.json,panel-auth.json,ci-people-reader-password,ci-people-ca.pem,managed-groups.json}
 systemctl stop "$unit"
 if systemctl is-active --quiet "$unit"; then exit 1; fi

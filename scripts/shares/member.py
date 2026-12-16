@@ -316,6 +316,7 @@ def main():
     operations.add_parser('remote')
     operations.add_parser('backup')
     operations.add_parser('backups')
+    operations.add_parser('office')
     restore = operations.add_parser('restore', allow_abbrev=False)
     restore.add_argument('timestamp')
     restore.add_argument('name')
@@ -337,7 +338,7 @@ def main():
         if action != 'backups':
             require(not os.path.lexists(ROOT / '.member-restore'),
                     'Inspect interrupted member restore before managing shares')
-        if not remote and action in ('backup', 'backups', 'restore'):
+        if not remote and action in ('backup', 'backups', 'restore', 'office'):
             sys.path.insert(0, '/usr/local/lib/smolofis')
             import member_backup
             return member_backup.execute(sys.modules[__name__], request)

@@ -37,6 +37,7 @@ class ManagedFolderTests(unittest.TestCase):
             b'{"version":1,"action":"inventory","path":"/tmp"}',
             b'{"version":1,"action":"backup"}',
             b'{"version":1,"action":"backups"}',
+            b'{"version":1,"action":"office"}',
             b'{"version":1,"action":"restore","name":"reports","timestamp":"20261216T030000Z","yes":true}',
             b' ' * 2049,
         ):

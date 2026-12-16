@@ -121,6 +121,23 @@ class TransactionTests(unittest.TestCase):
         self.check_tree('old')
         self.assertTrue(self.active)
 
+    def test_member_failure_rolls_back_directory_and_gitea(self):
+        self.ad.ROOT = self.live.parent
+        gitea = self.ad.ROOT / 'gitea'
+        gitea.write_text('previous')
+        (self.data / 'gitea').write_text('replacement')
+
+        def finish(_):
+            self.assertEqual(gitea.read_text(), 'replacement')
+            self.assertEqual((self.live / 'value').read_text(), 'new')
+            raise TimeoutError
+
+        with patch.object(recovery, 'check_enrollment'), self.assertRaises(TimeoutError):
+            recovery.install(self.ad, self.data, self.config, True, SimpleNamespace(finish=finish))
+        self.check_tree('old')
+        self.assertTrue(self.active)
+        self.assertEqual(gitea.read_text(), 'previous')
+
     def test_enrollment_failure_rolls_back_after_start(self):
         with self.assertRaises(ValueError):
             self.install(ValueError('reader unavailable'))
