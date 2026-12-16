@@ -106,7 +106,7 @@ def sync(path):
     subprocess.run(['/usr/bin/sync', '-f', path], check=True)
 
 
-def backup(member, server, policy, shares, owner):
+def backup(member, server, policy, shares, owner, *, office=None):
     names = sorted(path.name for path in member.ROOT.iterdir())
     require(names and shares.keys() <= set(names), 'Missing managed share data')
     stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
@@ -123,14 +123,17 @@ def backup(member, server, policy, shares, owner):
             digest = fingerprint(source, owner)
             copy_verified(source, stage / name, owner, digest)
             folders[name] = {'groups': groups, 'sha256': digest}
-        index = json.dumps({'version': 1, 'member': server, 'folders': folders}, sort_keys=True)
+        record = {'version': 1, 'member': server, 'folders': folders}
+        if office:
+            record['office'] = office
+        index = json.dumps(record, sort_keys=True)
         require(len(index.encode()) <= member.LIMIT, 'Member backup index too large')
         (stage / 'index.json').write_text(index)
         sync(stage)
         offline()
         stage.rename(destination)
         member.sync_parent(destination)
-        print(stamp)
+        return stamp, hashlib.sha256(index.encode()).hexdigest()
     finally:
         if stage.exists():
             shutil.rmtree(stage)
@@ -209,8 +212,69 @@ def restore(member, request, server, policy, shares, owner, stage):
     print('Folder restored. Review permissions before restarting SMB.')
 
 
+def office_request(member):
+    """Separate forced command. Accept no paths, folder selectors or access changes."""
+    data = sys.stdin.buffer.read(1025)
+    require(len(data) <= 1024, 'Oversized office request')
+    request = json.loads(data, object_pairs_hook=member.unique)
+    keys = {'action', 'set', 'domain_sid'}
+    require(isinstance(request, dict) and request.get('action') in ('backup', 'confirm', 'verify', 'restore'),
+            'Unknown office request')
+    if request['action'] != 'backup':
+        keys.update(('timestamp', 'sha256'))
+        require(STAMP.fullmatch(request['timestamp']) and re.fullmatch('[a-f0-9]{64}', request['sha256']),
+                'Invalid snapshot reference')
+    require(set(request) == keys and re.fullmatch('[a-f0-9]{64}', request['set'])
+            and re.fullmatch(r'S-1-5-21-[0-9]+-[0-9]+-[0-9]+', request['domain_sid']),
+            'Invalid office request')
+    return request
+
+
+def office_restore(member, request, server, policy, shares, owner, stage):
+    source = BACKUPS / request['timestamp']
+    index = read_index(member, source)
+    require(index.get('office') == request['set'] and index['member'] == server
+            and hashlib.sha256((source / 'index.json').read_bytes()).hexdigest() == request['sha256'],
+            'Wrong member or recovery set')
+    folders = index['folders']
+    require(folders and {p.name for p in member.ROOT.iterdir()} <= folders.keys()
+            and shares.keys() == {name for name, item in folders.items() if item['groups'] is not None},
+            'Folder inventory changed')
+    for name, item in folders.items():
+        require(item['groups'] == grants(member, policy, shares.get(name))
+                and fingerprint(source / name, owner) == item['sha256'], 'Changed grants or backup data')
+        if request['action'] == 'confirm':
+            require(fingerprint(member.ROOT / name, owner) == item['sha256'], 'Files changed during backup')
+        elif os.path.lexists(member.ROOT / name):
+            fingerprint(member.ROOT / name, owner)
+    if request['action'] in ('verify', 'confirm'):
+        offline()
+        return
+    stage.mkdir(mode=0o700)
+    installed = []
+    try:
+        for name, item in folders.items():
+            copy_verified(source / name, stage / name, owner, item['sha256'])
+        sync(stage)
+        for name, item in folders.items():
+            install(member, name, stage, item['sha256'], owner)
+            installed.append(name)
+        offline()
+    except BaseException:
+        # Preserve the stage even on successful rollback for operator inspection.
+        for name in reversed(installed):
+            if (stage / name).exists():
+                exchange(stage / name, member.ROOT / name)
+            else:
+                (member.ROOT / name).rename(stage / name)
+        sync(stage)
+        raise
+    shutil.rmtree(stage)
+
+
 def execute(member, request):
-    if request.action == 'backup':
+    office = office_request(member) if request.action == 'office' else None
+    if request.action == 'backup' or (office and office['action'] == 'backup'):
         member.trusted(BACKUPS.parent, directory=True)
         BACKUPS.mkdir(mode=0o700, exist_ok=True)
     private(member, BACKUPS)
@@ -225,7 +289,15 @@ def execute(member, request):
     offline()
     server, policy, shares = identity(member)
     owner = member.file_owner()
-    if request.action == 'backup':
-        backup(member, server, policy, shares, owner)
+    if office:
+        require(server['sids'][1].split()[-1] == office['domain_sid'], 'Wrong office domain')
+        if office['action'] == 'backup':
+            stamp, digest = backup(member, server, policy, shares, owner, office=office['set'])
+            office.update(timestamp=stamp, sha256=digest)
+        else:
+            office_restore(member, office, server, policy, shares, owner, stage)
+        print(json.dumps(office))
+    elif request.action == 'backup':
+        print(backup(member, server, policy, shares, owner)[0])
     else:
         restore(member, request, server, policy, shares, owner, stage)

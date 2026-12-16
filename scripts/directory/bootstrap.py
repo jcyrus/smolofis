@@ -630,8 +630,8 @@ def change_managed_account(domain, directory, guid, username, password, action, 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    restore = sys.argv[1:2] == ['restore-directory']
-    parser.add_argument('command', choices=('prepare', 'status', 'backup', 'restore-directory', 'verify-snapshot', 'runtime-check', 'runtime-probe', 'account-create', 'account-reset', 'account-disable', 'group-add', 'group-remove', 'offboarding-check'))
+    restore = sys.argv[1:2] in (['restore-directory'], ['office-restore'])
+    parser.add_argument('command', choices=('prepare', 'status', 'backup', 'restore-directory', 'verify-snapshot', 'office-backup', 'office-restore', 'runtime-check', 'runtime-probe', 'account-create', 'account-reset', 'account-disable', 'group-add', 'group-remove', 'offboarding-check'))
     if restore:
         parser.add_argument('name')
         parser.add_argument('--yes', action='store_true', required=True)
@@ -643,6 +643,11 @@ def main():
     filesystem = subprocess.run(['/usr/bin/findmnt', '-n', '-o', 'FSTYPE', '--mountpoint', str(ROOT)], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
     require(filesystem in ('ext4', 'xfs', 'btrfs'), 'Validated native ACL-capable data filesystem required')
     plan = validate_plan(read_json(PLAN))
+    if args.command in ('office-backup', 'office-restore'):
+        sys.path.insert(0, '/usr/local/lib/smolofis')
+        import office_recovery
+        office_recovery.execute(sys.modules[__name__], plan, args)
+        return 0
     if args.command in ('restore-directory', 'verify-snapshot'):
         sys.path.insert(0, '/usr/local/lib/smolofis')
         import directory_recovery
@@ -677,7 +682,9 @@ if __name__ == '__main__':
     try:
         raise SystemExit(main())
     except Exception:
-        if sys.argv[1:2] in (['restore-directory'], ['verify-snapshot']):
+        if sys.argv[1:2] in (['office-backup'], ['office-restore']):
+            print('Office operation failed. Keep writers offline and inspect recovery state on both hosts.', file=sys.stderr)
+        elif sys.argv[1:2] in (['restore-directory'], ['verify-snapshot']):
             print('Directory recovery failed. Inspect directory state and recovery diagnostics.', file=sys.stderr)
         elif sys.argv[1:] == ['backup']:
             print('Directory backup failed. Check service health, directory state, lock and storage.', file=sys.stderr)

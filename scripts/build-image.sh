@@ -347,6 +347,7 @@ install -o root -g root -m 0644 "${SCRIPT_DIR}/shares/member_backup.py" \
     "${ROOTFS}/usr/local/lib/smolofis/member_backup.py"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/directory/offboarding.py" \
     "${SCRIPT_DIR}/directory/directory_recovery.py" \
+    "${SCRIPT_DIR}/directory/office_recovery.py" \
     "${SCRIPT_DIR}/directory/offboarding-runner.py" "${SCRIPT_DIR}/directory/gitea_browser.py" \
     "${ROOTFS}/usr/local/lib/smolofis/"
 install -o root -g root -m 0755 "${SCRIPT_DIR}/sample-runner-health.sh" \

@@ -165,13 +165,16 @@ def sync_mounts(data, config):
         run('/usr/bin/sync', '-f', path)
 
 
-def install(ad, data, config, running):
+def install(ad, data, config, running, office=None):
     pairs = [(ad.BASE, data / DATA, data / 'previous')]
     for live, name in ((ad.TLS, TLS), (ad.MANAGED_GROUPS, POLICY)):
         if (config / name).exists():
             pairs.append((live, config / name, config / ('previous-' + live.name)))
     marker = data / 'incomplete'
     pending = data / 'pending'
+    if office:
+        pairs.append((ad.ROOT / 'gitea', data / 'gitea', data / 'previous-gitea'))
+    committed = False
     undo = []
     # Finish the current rename pair before handling a catchable interruption.
     interrupted = False
@@ -199,9 +202,12 @@ def install(ad, data, config, running):
         check_enrollment(ad, running)
         if interrupted:
             raise InterruptedError
+        if office:
+            office.finish(data)
+            committed = True
         pending.unlink()
     except BaseException:
-        if not undo and not marker.exists():
+        if committed or (not undo and not marker.exists()):
             raise
         # Until both mounts are consistent, start preflight must remain blocked.
         with ad.lock(create=False, recovery=True):
@@ -233,19 +239,23 @@ def install(ad, data, config, running):
             signal.signal(sig, handler)
 
 
-def restore(ad, plan, name):
+def check_maintenance():
+    # Do not carry live console sessions across a password or membership rewind.
+    for unit in ('smolofis-admin-worker', 'smolofis-console-preview', 'smolofis-console-https-preview'):
+        state = run('/usr/bin/systemctl', 'show', '--property=ActiveState', '--value', unit + '.service')
+        require(state.strip() == b'inactive', 'Stop console services before directory recovery')
+
+
+def restore(ad, plan, name, office=None):
     require(re.fullmatch(r'[0-9]{8}T[0-9]{6}Z', name), 'Invalid backup name')
     data = ad.RECOVERY
     config = ad.PLAN.parent / '.directory-recovery'
-    source = ad.ROOT / 'backups' / name
+    source = office.source if office else ad.ROOT / 'backups' / name
     created = []
     stage = 'preflight (stop the console and administration worker before restoring)'
     try:
         with ad.lock(create=False, recovery=True):
-            # Do not carry live console sessions across a password or membership rewind.
-            for unit in ('smolofis-admin-worker', 'smolofis-console-preview', 'smolofis-console-https-preview'):
-                state = run('/usr/bin/systemctl', 'show', '--property=ActiveState', '--value', unit + '.service')
-                require(state.strip() == b'inactive', 'Stop console services before directory recovery')
+            check_maintenance()
             running = ad.directory_running()
             for path in (data, config):
                 path.mkdir(mode=0o700)
@@ -254,14 +264,19 @@ def restore(ad, plan, name):
             extract(ad, source, data, config)
             stage = 'staged domain validation'
             validate_stage(ad, plan, data, config, running)
+            if office:
+                stage = 'Gitea and member verification'
+                require(running, 'Office recovery needs the directory online for Winbind')
+                office.stage(data)
         stage = 'directory replacement and health checks'
-        install(ad, data, config, running)
-        print('Directory restored. Review account changes and application access before reconnecting clients.')
+        install(ad, data, config, running, office)
+        print(('Office' if office else 'Directory') +
+              ' restored. Review account changes and application access before reconnecting clients.')
     except BaseException as error:
         print(f'Failed during {stage} ({type(error).__name__}).', file=sys.stderr)
         raise
     finally:
-        if (data / 'pending').exists() or (data / 'incomplete').exists():
+        if any((data / flag).exists() for flag in ('pending', 'incomplete', 'member-uncertain')):
             print('Recovery incomplete. Retain both .directory-recovery directories for manual repair.', file=sys.stderr)
         else:
             for path in reversed(created):
