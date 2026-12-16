@@ -142,6 +142,18 @@ the files on disk and reports that the container still needs provisioning.
 Older backups without this archive leave standalone SMB as it is. To inspect
 an archive or recover individual files, extract it into a separate directory.
 
+On appliances with a prepared native office directory, the same backup job
+also creates a private `directory.tar.gz` and SHA-256 checksum. Directory
+sign-in and DNS pause while the job copies a running directory. A stopped
+directory stays stopped. An incomplete directory, concurrent directory change
+or failed restart fails the backup. Check the backup log and service health
+before retrying.
+
+**Directory recovery is still manual.** The application restore command
+leaves the native directory database, plan, directory TLS files and managed
+group policy in place. The snapshot does not include shared files on a
+separate domain member. See [directory backup scope and checks](docs/directory-bootstrap.md#nightly-directory-backup).
+
 ---
 
 ## 🌐 Zero-Config Remote Access (Tailscale)

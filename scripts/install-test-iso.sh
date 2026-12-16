@@ -716,6 +716,8 @@ wait_gitea
 guest "$FINAL_PASSWORD" "docker exec app-data-test true" || die "the app was not restarted after the backup"
 guest "$FINAL_PASSWORD" "docker exec app-data-test sh -c 'echo changed > /data/value'" || die "could not change app data"
 app_backup="$(guest "$FINAL_PASSWORD" "sudo smolofis-backup list" | tail -n 1)"
+guest "$FINAL_PASSWORD" "sudo test ! -e /var/lib/smolofis/backups/${app_backup}/directory.tar.gz" \
+  || die "an unprovisioned appliance produced a directory snapshot"
 guest "$FINAL_PASSWORD" "sudo bash -se -- ${app_backup}" <<'EOF' || die "corrupt standalone SMB restore changed running services or files"
 source=/var/lib/smolofis/backups/$1
 data=/var/lib/smolofis/standalone-smb
@@ -842,7 +844,7 @@ hostname=smolofis-dc.office.smolofis.test
 test "$(systemctl is-enabled "$unit" || true)" = disabled
 test ! -e "$tls"
 test ! -L "$tls"
-work=$(mktemp -d)
+work=$(mktemp -d /var/lib/smolofis/ci-people/snapshot-test.XXXXXXXX)
 cp /etc/hosts "$work/hosts"
 ip link add smolofis-adtest type dummy
 cleanup() {
@@ -856,6 +858,10 @@ cleanup() {
     rm -rf "$work" "$tls"
 }
 trap cleanup EXIT
+/usr/bin/python3 -I /usr/local/lib/smolofis/directory-bootstrap.py backup > "$work/offline.tar.gz"
+tar -dzf "$work/offline.tar.gz" -C / var/lib/smolofis/directory/domain/private/sam.ldb
+if systemctl is-active --quiet "$unit"; then exit 1; fi
+echo 'PASS: offline directory snapshot kept the service stopped'
 ip addr add 192.168.254.10/32 dev smolofis-adtest
 ip link set smolofis-adtest up
 printf '192.168.254.10 %s\n' "$hostname" >> /etc/hosts
@@ -922,9 +928,51 @@ for attempt in range(20):
         time.sleep(1)
 PY
 /usr/bin/python3 -I /var/lib/smolofis/ci-people/check.py prepare "$tls"
+
+# Exercise the installed nightly unit while the synthetic controller is live.
+backups=/var/lib/smolofis/backups
+previous=$(smolofis-backup list | tail -n 1)
+before=$(systemctl show --property=InvocationID --value "$unit")
+if flock -n /var/lib/smolofis/.directory-bootstrap.lock smolofis-backup run; then exit 1; fi
+test "$before" = "$(systemctl show --property=InvocationID --value "$unit")"
+test "$previous" = "$(smolofis-backup list | tail -n 1)"
+test -z "$(find "$backups" -maxdepth 1 -name '.partial-*' -print -quit)"
+if ! systemctl start smolofis-backup.service; then
+    journalctl -b --no-pager -u smolofis-backup.service -n 30 >&2
+    systemctl show -p ActiveState,Result,ExecMainCode,ExecMainStatus,MainPID,ControlPID "$unit" >&2
+    exit 1
+fi
+systemctl is-active --quiet "$unit"
+test "$before" != "$(systemctl show --property=InvocationID --value "$unit")"
+latest=$(smolofis-backup list | tail -n 1)
+test "$previous" != "$latest"
+(
+    cd "$backups/$latest"
+    test "$(stat -c '%a:%u' directory.tar.gz)" = 600:0
+    sha256sum --check directory.tar.gz.sha256
+    tar -tzf config.tar.gz > "$work/config.list"
+    if grep -Eq '^etc/smolofis/(directory-plan.json|directory-tls|managed-groups.json)' "$work/config.list"; then exit 1; fi
+    mkdir "$work/snapshot"
+    tar --numeric-owner --acls --xattrs --xattrs-include='*' -xzf directory.tar.gz -C "$work/snapshot"
+)
+saved="$work/snapshot/var/lib/smolofis/directory"
+for file in bootstrap-state.json bootstrap-admin.secret domain/etc/smb.conf; do
+    cmp "/var/lib/smolofis/directory/$file" "$saved/$file"
+done
+test -s "$saved/domain/private/sam.ldb"
+for file in /etc/smolofis/directory-plan.json "$tls"/{key,cert,ca}.pem; do
+    cmp "$file" "$work/snapshot$file"
+done
+python3 - "$saved/domain" <<'PY'
+import os, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+assert any('security.NTACL' in os.listxattr(path) for path in root.rglob('sysvol/**/*'))
+PY
+echo 'PASS: directory contention refused, scheduled snapshot preserved identity, TLS and SYSVOL ACLs, and DNS/LDAPS restarted'
 systemctl stop "$unit"
 if systemctl is-active --quiet "$unit"; then exit 1; fi
 EOF
+wait_gitea
 assert_directory_services_masked
 log "PASS  office directory requires trusted TLS material and serves verified LDAPS and DNS when explicitly started"
 
