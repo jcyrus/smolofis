@@ -144,7 +144,9 @@ Use a disposable Samba domain member. Create a dedicated local system account
 named `smolofis-share-data` with a non-login shell, and a root-owned mode
 `0755` backing directory at `/srv/smolofis-shares`. Install the candidate
 admin wrapper at `/usr/local/bin/smolofis-admin` and the Python helper at
-`/usr/local/lib/smolofis/shared-folders-member.py`.
+`/usr/local/lib/smolofis/shared-folders-member.py`. Install the matching
+`scripts/shares/member_backup.py` alongside the helper as `member_backup.py`.
+Both Python files must be root-owned and mode `0644`.
 Add `include = /etc/samba/smolofis-shares.conf` to the member's `[global]`
 section as its sole include. The first managed change creates the include.
 
@@ -176,6 +178,67 @@ the panel through a trusted administrative channel. Install it atomically at
 Signed-in administrators see the publication age, configured group access, and
 Windows and macOS addresses in Shared Folders. Publish a fresh inventory after
 changes.
+
+### Member backup and recovery
+
+Run these commands as a local administrator on the original Debian 13 Samba
+member. The remote share-management account cannot run them. This is a
+separate maintenance operation from the appliance's nightly backup. For a
+coordinated recovery point, pause file and directory changes until both
+backups have finished and record their timestamps together.
+
+The snapshot includes the contents of `/srv/smolofis-shares`, including
+folders retained after unsharing. It excludes independently configured
+shares such as a separate `[Office]` path, the domain join, and application
+data. Keep the original member configuration and account mappings. Use
+dedicated storage with Linux ACLs and extended attributes. All files and
+directories must belong to the dedicated share account and group. Links,
+special files, set-ID bits and nested mounts are refused.
+
+1. Arrange downtime for **all SMB shares on this member**. Disconnect clients,
+   stop local writers and prevent automatic restarts. Keep Winbind and the
+   directory available. On the standard systemd member, stop the file service
+   with `sudo systemctl stop smbd.service`. The helper leaves it stopped.
+2. Take a snapshot and list the UTC timestamps and saved folder names.
+
+   ```sh
+   sudo smolofis-admin shared-folders-member backup
+   sudo smolofis-admin shared-folders-member backups
+   ```
+
+3. For recovery, first preserve the current files separately. Select the
+   timestamp and one folder. **Restore replaces the entire folder**, including
+   changes since the snapshot. Other folders stay in place.
+
+   ```sh
+   sudo smolofis-admin shared-folders-member restore 20261216T030000Z reports --yes
+   ```
+
+4. Review file ownership, ACLs and current group memberships before reconnecting
+   users. Numeric ACL entries need the same identity mappings. If SMB was
+   previously running, start it with `sudo systemctl start smbd.service` and
+   test access with fresh reader, writer and unauthorized sessions.
+
+Backups are private directories under `/var/backups/smolofis-shares`. Plan
+space for each full snapshot and a staged copy of the selected folder.
+Retention and off-host copies are manual. Protect the complete timestamp
+directory, including its index, and preserve numeric ownership, timestamps,
+ACLs and extended attributes in transit. The index detects corruption.
+Only use trusted copies because a replacement index could also be altered.
+
+Restore checks the member and domain SIDs, server name, Samba configuration,
+share publication state and group grants. It leaves the current access
+configuration in place and refuses differences. Investigate any change before
+attempting recovery. File hashes cover contents, paths, modes, numeric owners,
+modification times, ACLs and extended attributes. A verified copy replaces
+an existing folder using atomic directory exchange on the same filesystem.
+If verification fails after the exchange, the helper attempts to swap back.
+
+After interruption or an ambiguous result, keep writers offline. Preserve
+both the live folder and `/srv/smolofis-shares/.member-restore` for inspection.
+The staged folder may contain the displaced original. Further management
+and backup operations are blocked until an administrator resolves that
+directory. Incomplete backups named `.partial-*` are excluded from listings.
 
 ### Live inventory and browser changes in the lab
 

@@ -179,6 +179,7 @@ See [prototype protocol](identity-prototype.md).
 
 ## M6 — Appliance lifecycle
 
+- [x] [PR #43](https://github.com/jcyrus/smolofis/pull/43) merged as `8347b85`. [BIOS and UEFI recovery tests](https://github.com/jcyrus/smolofis/actions/runs/49730157257) verified corrupt snapshot refusal, rollback after startup failure, and same-appliance recovery of directory identities, memberships, policy and SYSVOL with enrollment retained.
 - [x] [PR #42](https://github.com/jcyrus/smolofis/pull/42) merged as `ffe9945`. [BIOS and UEFI checks](https://github.com/jcyrus/smolofis/actions/runs/49723674364) covered offline and active directory snapshots, checksum, TLS, SYSVOL ACLs and restart through the packaged backup service.
 - [x] [PR #41](https://github.com/jcyrus/smolofis/pull/41) merged as `afa8039`. [Installed-image checks](https://github.com/jcyrus/smolofis/actions/runs/49212972798) verified Office access through fresh SMB sessions on standalone and directory-backed servers, standalone restore and read exceptions across signed update and rollback. Administration remains opt-in.
 - [ ] Persist identities, shares, permissions, and service mappings across reboot/upgrades.

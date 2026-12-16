@@ -35,6 +35,9 @@ class ManagedFolderTests(unittest.TestCase):
             b'{"version":true,"action":"inventory"}',
             b'{"version":1,"action":"inventory","action":"inventory"}',
             b'{"version":1,"action":"inventory","path":"/tmp"}',
+            b'{"version":1,"action":"backup"}',
+            b'{"version":1,"action":"backups"}',
+            b'{"version":1,"action":"restore","name":"reports","timestamp":"20261216T030000Z","yes":true}',
             b' ' * 2049,
         ):
             with self.subTest(frame=frame[:60]), self.assertRaises(ValueError):

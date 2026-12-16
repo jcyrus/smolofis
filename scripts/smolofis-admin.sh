@@ -266,7 +266,7 @@ case "${1:-}" in
         echo "       smolofis-admin console-job-offboarding-begin <operation-id> <smb|gitea> [retry-id]" >&2
         echo "       smolofis-admin console-job-offboarding-run <operation-id> <smb|gitea> [retry-id]" >&2
         echo "       smolofis-admin console-job-offboarding-sign-out <operation-id> --confirm-office-sign-out [retry-id]" >&2
-        echo "       smolofis-admin shared-folders-member {inventory|create|set-access|unshare}" >&2
+        echo "       smolofis-admin shared-folders-member {inventory|create|set-access|unshare|backup|backups|restore}" >&2
         exit 2
         ;;
 esac
