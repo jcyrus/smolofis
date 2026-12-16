@@ -28,6 +28,17 @@ pub(crate) struct Snapshot {
     pub(crate) revision: Option<String>,
     #[serde(default)]
     pub(crate) approved_groups: Vec<ApprovedGroup>,
+    #[serde(default)]
+    pub(crate) office: Option<Vec<OfficeAccount>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OfficeAccount {
+    pub(crate) name: String,
+    pub(crate) direct: bool,
+    pub(crate) groups: Vec<String>,
+    pub(crate) writable: bool,
 }
 
 #[derive(Deserialize)]
@@ -64,6 +75,8 @@ pub(crate) struct ApprovedGroup {
 pub(crate) enum Action {
     Create,
     SetAccess,
+    GrantWrite,
+    RevokeWrite,
     Unshare,
 }
 
@@ -71,6 +84,8 @@ pub(crate) enum Action {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Change {
     pub(crate) action: Action,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) user: Option<String>,
     pub(crate) name: String,
     pub(crate) revision: String,
     pub(crate) read: Vec<String>,
@@ -79,8 +94,16 @@ pub(crate) struct Change {
 
 impl Change {
     pub(crate) fn valid(&self) -> bool {
+        if matches!(self.action, Action::GrantWrite | Action::RevokeWrite) {
+            return self.name == "office"
+                && valid_revision(&self.revision)
+                && self.read.is_empty()
+                && self.write.is_empty()
+                && self.user.as_deref().is_some_and(valid_account);
+        }
         let mut seen = HashSet::new();
-        valid_share_name(&self.name)
+        self.user.is_none()
+            && valid_share_name(&self.name)
             && valid_revision(&self.revision)
             && self.read.len() + self.write.len() <= 16
             && (!matches!(self.action, Action::Unshare)
@@ -93,8 +116,21 @@ impl Change {
     }
 }
 
+pub(crate) fn valid_account(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    (1..=32).contains(&bytes.len())
+        && (bytes[0].is_ascii_lowercase() || bytes[0] == b'_')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(b))
+}
+
+fn standalone_enabled() -> bool {
+    std::env::var("SMOLOFIS_OFFICE_PERMISSIONS").as_deref() == Ok("true")
+}
+
 pub(crate) fn enabled() -> bool {
-    std::env::var("SMOLOFIS_SHARE_WRITES").as_deref() == Ok("true")
+    standalone_enabled() || std::env::var("SMOLOFIS_SHARE_WRITES").as_deref() == Ok("true")
 }
 
 pub(crate) fn valid_share_name(name: &str) -> bool {
@@ -187,6 +223,17 @@ impl Snapshot {
                 valid_group_sid(&group.sid)
                     && identifier(&group.name, 64, b"_. -")
                     && approved.insert(group.sid.as_str())
+            })
+            && self.office.as_ref().is_none_or(|rows| {
+                let mut names = HashSet::new();
+                self.revision.is_some()
+                    && self.shares.is_empty()
+                    && rows.len() <= 200
+                    && rows.iter().all(|row| {
+                        valid_account(&row.name)
+                            && names.insert(&row.name)
+                            && row.groups.iter().all(|name| valid_account(name))
+                    })
             })
             && self.shares.len() <= 64
             && self.shares.iter().all(|share| {
@@ -333,8 +380,37 @@ fn remote(request: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+fn standalone(request: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+    let mut child = Command::new("/usr/bin/timeout")
+        .args([
+            "--kill-after=1s",
+            "30s",
+            "/usr/bin/python3",
+            "-I",
+            "/usr/local/lib/smolofis/standalone.py",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    serde_json::to_writer(child.stdin.take().expect("piped stdin"), request)?;
+    let output = child.wait_with_output()?;
+    anyhow::ensure!(
+        output.status.success(),
+        "standalone Office settings unavailable"
+    );
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
 pub(crate) fn worker_inventory() -> anyhow::Result<serde_json::Value> {
-    let value = remote(&serde_json::json!({"version": 1, "action": "inventory"}))?;
+    let value = if standalone_enabled() {
+        let data = standalone(&serde_json::json!({"action":"inventory"}))?;
+        anyhow::ensure!(data["accounts"].is_array(), "invalid Office inventory");
+        serde_json::json!({"version":1, "server":"localhost", "observed_at":now(),
+            "shares":[], "revision":data["revision"], "office":data["accounts"]})
+    } else {
+        remote(&serde_json::json!({"version": 1, "action": "inventory"}))?
+    };
     let snapshot: Snapshot = serde_json::from_value(value.clone())?;
     anyhow::ensure!(
         snapshot.revision.is_some() && snapshot.validate(now()),
@@ -362,6 +438,8 @@ pub(crate) async fn live_inventory(actor: String) -> Inventory {
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Receipt {
     Applied,
+    Restored,
+    Busy,
     Refused,
     Stale,
 }
@@ -375,7 +453,16 @@ pub(crate) fn worker_change(change: &Change) -> anyhow::Result<Receipt> {
     }
     let mut body = serde_json::to_value(change)?;
     body["version"] = 1.into();
-    let response: Response = serde_json::from_value(remote(&body)?)?;
+    let office = matches!(change.action, Action::GrantWrite | Action::RevokeWrite);
+    if standalone_enabled() != office {
+        return Ok(Receipt::Refused);
+    }
+    let value = if office {
+        standalone(&body)?
+    } else {
+        remote(&body)?
+    };
+    let response: Response = serde_json::from_value(value)?;
     anyhow::ensure!(response.version == 1, "unknown share receipt version");
     Ok(response.outcome)
 }

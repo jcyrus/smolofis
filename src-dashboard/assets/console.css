@@ -427,3 +427,14 @@ main.auth-main { margin: 0; padding: 0; width: 100%; max-width: 400px; }
 .share-grants { border: 0; margin: 0; padding: 0; }
 .share-grants legend { padding: 0; margin-bottom: 8px; font-weight: 650; }
 .share-unshare { align-content: start; }
+
+.office-access-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.office-access-row > div { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+.office-access-row p { margin: 4px 0 0; color: var(--muted); }

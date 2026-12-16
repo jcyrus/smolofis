@@ -40,6 +40,24 @@ pub struct Inventory {
 }
 
 impl Inventory {
+    pub(crate) fn office_groups(
+        &self,
+    ) -> Option<(
+        &crate::admin_worker::GroupInput,
+        &crate::admin_worker::GroupInput,
+    )> {
+        if std::env::var("SMOLOFIS_OFFICE_PERMISSIONS").as_deref() == Ok("true") {
+            return None;
+        }
+        let find = |key| {
+            let guid = std::env::var(key).ok()?;
+            self.managed_groups.iter().find(|group| group.guid == guid)
+        };
+        let reader = find("SMOLOFIS_OFFICE_READER_GUID")?;
+        let writer = find("SMOLOFIS_OFFICE_WRITER_GUID")?;
+        (reader.guid != writer.guid).then_some((reader, writer))
+    }
+
     pub fn has_managed_targets(&self) -> bool {
         self.accounts
             .iter()

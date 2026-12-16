@@ -361,3 +361,50 @@ non-root denial and unchanged protected input inventories. Native evidence is
 
 Main CI for dev.94 passed the BIOS/UEFI installed-image workflow, including the
 packaged preflight check after signed upgrade and fallback.
+
+### Standalone Office permissions
+
+On an appliance with a standalone file server, enable the journal and install
+the two optional `office-permissions.conf` drop-ins from `config/systemd`
+for the worker and private console. Restart those two units during setup.
+The console administrator signs in through the directory. The Office account
+list comes from the standalone container's Samba password database.
+
+This mode selects the local standalone backend for Shared Folders. It expects
+the existing `smolofis-standalone-smb` container to bind mount the configuration
+directory at `/config` or `/etc/samba`. The worker uses that directory’s
+`smb.conf` for account lookup, validation and reload. It supports a default
+configuration file or a direct `smbd` launch specifying that file explicitly.
+
+Office at `/shares/office` must admit all enabled file-sharing accounts.
+For a read-only-by-default share, the worker manages individual entries in its
+write list and preserves group write grants. For a writable-by-default share
+that names individual accounts in `valid users`, revoking write adds the
+account to the read list. Granting write removes that exception. This layout
+supports individual read exceptions and requires an empty write list.
+Both layouts preserve host restrictions and SMB encryption. Public must allow guest reads at
+`/shares/public`. The worker checks supported settings before editing Office.
+It preserves group grants and checks access to the Office directory under the
+effective Unix identity. Child files can have more restrictive ACLs.
+
+Open **Shared Folders → Office**, find the account and grant or remove its
+individual write access. Reconnect the SMB client to use the new permissions.
+Service Health's recent operations show the administrator ID, account, action,
+and result. After an unknown result, refresh Office and inspect the operation
+before retrying. If the inventory is unavailable, check the container, its
+configuration mount, the maintenance lock, and the policy above.
+
+### Directory-backed Office access in People
+
+After a Samba domain member serves Office, configure the private console with
+`SMOLOFIS_OFFICE_READER_GUID` and `SMOLOFIS_OFFICE_WRITER_GUID` using the
+two distinct directory group GUIDs from its managed group inventory. These
+must be dedicated Office groups. The member must admit both groups, allow
+writes for the writer group, and grant corresponding filesystem access.
+Enable the existing People directory-write controls. Standalone Office mode
+hides this directory-specific form.
+
+People can then add a managed account to the viewing group and optionally
+to the editing group. Changing back to viewing removes only the editing
+membership. The worker uses the existing group operation journal. Reconnect
+to Office with fresh directory credentials after a membership change.
