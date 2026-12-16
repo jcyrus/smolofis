@@ -159,6 +159,10 @@ sign-ins and new client connections. The job stops the directory, archives
 the offline tree, releases the lock and starts the unit again. The start
 includes the unit's LDAPS and DNS probes. A stopped directory stays stopped,
 including a prepared directory awaiting its first TLS installation.
+Samba can report exit 127 after a normal stop. The helper treats that exit
+as offline only when systemd reports an exited main process and zero main
+and control PIDs. It leaves an existing failure record intact. Inspect the
+directory journal if the shutdown was unexpected.
 
 The backup folder contains `directory.tar.gz` and `directory.tar.gz.sha256`.
 The archive uses paths relative to the appliance root. It contains the

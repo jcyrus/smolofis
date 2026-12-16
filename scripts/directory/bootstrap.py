@@ -278,28 +278,24 @@ def summary(state):
             'service_started_by_command': False, 'dns_changed_by_command': False}
 
 
-def service_state():
+def directory_running():
     result = subprocess.run(['/usr/bin/systemctl', 'show', '--property=ActiveState', '--value', DIRECTORY_UNIT],
                             check=True, capture_output=True, text=True, timeout=10)
-    return result.stdout.strip()
-
-
-def verify_directory_stopped(requested):
-    state = service_state()
-    if state == 'inactive':
-        return
-    # Samba AD can exit 127 on SIGTERM. Only recognize this immediately
-    # after our own successful stop job. Never clear a pre-existing failure.
-    if requested and state == 'failed':
+    state = result.stdout.strip()
+    if state in ('active', 'inactive'):
+        return state == 'active'
+    # Samba AD can exit 127 on SIGTERM, including a prior operator stop.
+    # Recognize the stopped process without clearing systemd's failure record.
+    if state == 'failed':
         expected = {'ActiveState': 'failed', 'Result': 'exit-code', 'ExecMainCode': '1',
                     'ExecMainStatus': '127', 'MainPID': '0', 'ControlPID': '0'}
         result = subprocess.run(['/usr/bin/systemctl', 'show', '--property=' + ','.join(expected),
                                  DIRECTORY_UNIT], capture_output=True, text=True, check=True, timeout=10)
         properties = dict(line.split('=', 1) for line in result.stdout.splitlines())
         if properties == expected:
-            print('Directory stopped with Samba exit 127 after requested shutdown.', file=sys.stderr)
-            return
-    raise ValueError('Directory did not stop cleanly')
+            print('Directory is stopped with Samba exit 127. Check its journal if unexpected.', file=sys.stderr)
+            return False
+    raise ValueError('Directory service state is uncertain')
 
 
 def snapshot_paths(plan, running):
@@ -334,16 +330,15 @@ def archive_directory(plan):
         # Preparation, account writes and the unit's start preflight take this lock too.
         with lock(create=False):
             stage = 'checking the service and prepared directory'
-            state = service_state()
-            require(state in ('active', 'inactive'), 'Directory service state is uncertain')
-            paths = snapshot_paths(plan, state == 'active')
-            if state == 'active':
+            running = directory_running()
+            paths = snapshot_paths(plan, running)
+            if running:
                 stage = 'stopping the directory service'
                 restart = True
                 subprocess.run(['/usr/bin/systemctl', 'stop', DIRECTORY_UNIT],
                                check=True, stdout=subprocess.DEVNULL, timeout=150)
             stage = 'confirming directory shutdown'
-            verify_directory_stopped(restart)
+            require(not directory_running(), 'Directory is still running')
             stage = 'writing the offline directory archive'
             subprocess.run(['/usr/bin/tar', '--numeric-owner', '--acls', '--xattrs', '--xattrs-include=*',
                             '-czf', '-', '-C', '/', '--', *(str(path.relative_to('/')) for path in paths)],
@@ -359,7 +354,7 @@ def archive_directory(plan):
             if restart:
                 subprocess.run(['/usr/bin/systemctl', 'start', DIRECTORY_UNIT],
                                check=True, stdout=subprocess.DEVNULL, timeout=150)
-                require(service_state() == 'active', 'Directory did not restart')
+                require(directory_running(), 'Directory did not restart')
         except Exception:
             print('Directory restart failed. Check smolofis-directory.service immediately.', file=sys.stderr)
             raise

@@ -59,7 +59,7 @@ class DirectoryBackupTests(unittest.TestCase):
         self.assertEqual(args[0], '/usr/bin/systemctl')
         self.assertEqual(args[-1], directory.DIRECTORY_UNIT)
         if args[1] == 'show' and 'ExecMainStatus' in args[2]:
-            return subprocess.CompletedProcess(args, 0, self.stop_properties)
+            return subprocess.CompletedProcess(args, 0, getattr(self, 'stop_properties', ''))
         if args[1] == 'show':
             return subprocess.CompletedProcess(args, 0, self.state)
         self.events.append(args[1])
@@ -83,6 +83,15 @@ class DirectoryBackupTests(unittest.TestCase):
         directory.archive_directory({})
         self.assertEqual(self.events, ['lock', 'tar', 'unlock'])
         self.assertNotIn(str(self.tls)[1:], self.archive)
+
+    def test_prior_samba_shutdown_permits_update_backup_without_start_or_reset(self):
+        self.state = 'failed'
+        self.stop_properties = ('ActiveState=failed\nResult=exit-code\nExecMainCode=1\n'
+                                'ExecMainStatus=127\nMainPID=0\nControlPID=0\n')
+        with patch('sys.stderr'):
+            directory.archive_directory({})
+        self.assertEqual(self.events, ['lock', 'tar', 'unlock'])
+        self.assertEqual(self.state, 'failed')
 
     def test_only_expected_samba_exit_after_our_stop_is_accepted(self):
         expected = ('ActiveState=failed\nResult=exit-code\nExecMainCode=1\n'
