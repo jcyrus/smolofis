@@ -242,8 +242,9 @@ def office_member(password, hostname='office-files', username=TARGET):
         run('docker', 'rm', '-f', member_id)
 
 
-def backup_sample():
-    systemctl('start', 'smolofis-backup-health.service')
+def backup_sample(*, refresh=True):
+    if refresh:
+        systemctl('start', 'smolofis-backup-health.service')
     path = Path('/run/smolofis-backup-health/state')
     stat = path.stat()
     assert stat.st_mode & 0o777 == 0o640 and stat.st_uid == 0
@@ -257,8 +258,8 @@ def check_backup_health(request):
     assert not os.path.lexists(policy) and not os.path.lexists(report)
     systemctl('is-active', 'smolofis-backup-health.timer')
 
-    def check(label):
-        sample = backup_sample()
+    def check(label, *, refresh=True):
+        sample = backup_sample(refresh=refresh)
         status, body, headers = request('/api/console/service-health')
         assert status == 200 and headers['Cache-Control'] == 'no-store'
         backup, = [item for item in json.loads(body)['checks'] if item['id'] == 'backup']
@@ -268,7 +269,10 @@ def check_backup_health(request):
         assert b'private-fixture' not in body + html + json.dumps(sample).encode()
         return backup
 
-    assert check('Not scheduled')['health'] == 'unknown'
+    # The timer has been running since boot. Verify its own sample and only
+    # start the sampler manually for the three changes below, so the fixture
+    # stays within systemd's start limit even just after a timer tick.
+    assert check('Not scheduled', refresh=False)['health'] == 'unknown'
     try:
         # No timer activation or repository access during the synthetic age check.
         write_json(policy, dict(version=1, mode='upload', max_age_hours=1, keep=2, prune=False))
@@ -287,7 +291,6 @@ def check_backup_health(request):
     finally:
         policy.unlink(missing_ok=True)
         report.unlink(missing_ok=True)
-        backup_sample()
     print('PASS: authenticated backup health flags stale data despite recent upload and excludes private fields')
 
 
