@@ -270,6 +270,33 @@ To suspend future runs, stop the timer and move the schedule file out of
 `/etc/smolofis`. Let any active service finish. The policy is excluded from
 ordinary configuration backup and restore along with the vault credentials.
 
+### Check backup health
+
+Sign in to the private administration console. **Office overview** shows
+the current status under **Off-host backups**. Open **Service health** and
+expand **Off-host backups** to copy the same diagnostic. The public panel
+and core service count are unchanged.
+
+The age is measured from the recovery point saved by the last successful
+scheduled job. Repeating an upload never resets that clock. A status change
+can take about 30 seconds to reach the console.
+
+| Status | What to check |
+| --- | --- |
+| Verified | The last job verified both copies and the data is within `max_age_hours`. Continue to rehearse restores. |
+| Overdue | The recovery point exceeds the configured age. Arrange a fresh capture and verify the upload. |
+| Failed or Interrupted | Check the local report below. Inspect both hosts before retrying an interrupted job. |
+| Timer stopped | A policy exists but the timer is inactive. Check the maintenance window before starting it. |
+| Running or Awaiting first run | Check again when the job finishes. |
+| Not scheduled | No policy file is present. Manual transfers are outside this check. |
+| Unavailable | Inspect the policy, appliance clock and `smolofis-backup-health.timer` and `.service` units. |
+
+The local sampler reads the private policy and job report without contacting
+either repository. It shares only the job state, timer activity, snapshot
+time and age limit with the panel through a temporary root-owned file.
+The panel rejects samples older than 90 seconds. The check cannot detect
+a remote copy deleted after verification or send an external alert.
+
 ### Check failures
 
 The service exits unsuccessfully on failure. Review the last report and

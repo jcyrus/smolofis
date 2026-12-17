@@ -166,8 +166,9 @@ This opt-in workflow requires a dedicated member connection.
 can retain verified pairs and recover both backup trees before a live restore.
 The [optional daily schedule](docs/office-recovery.md#schedule-off-host-backups)
 uploads recent backups with SMB online or captures a new pair during an
-arranged maintenance window. Check the last result with
-`sudo smolofis-backup office-vault status`.
+arranged maintenance window. The [signed-in console](docs/office-recovery.md#check-backup-health)
+warns when the last verified recovery point is overdue. For the full job
+report, run `sudo smolofis-backup office-vault status`.
 
 ---
 

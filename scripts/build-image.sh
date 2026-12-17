@@ -368,7 +368,9 @@ install -o root -g root -m 0644 \
     "${REPO_ROOT}/config/systemd/smolofis-office-vault.service" \
     "${REPO_ROOT}/config/systemd/smolofis-office-vault.timer" \
     "${REPO_ROOT}/config/systemd/smolofis-panel.service" \
+    "${REPO_ROOT}/config/systemd/smolofis-backup-health.service" \
     "${REPO_ROOT}/config/systemd/smolofis-runner-health.service" \
+    "${REPO_ROOT}/config/systemd/smolofis-backup-health.timer" \
     "${REPO_ROOT}/config/systemd/smolofis-runner-health.timer" \
     "${REPO_ROOT}/config/systemd/smolofis-infrastructure.service" \
     "${REPO_ROOT}/config/systemd/smolofis-identity.service" \
@@ -510,6 +512,7 @@ fi
 
 systemctl --root="${ROOTFS}" enable \
     smolofis-panel.service \
+    smolofis-backup-health.timer \
     smolofis-runner-health.timer \
     smolofis-infrastructure.service \
     smolofis-identity.service \

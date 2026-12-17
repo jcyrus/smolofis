@@ -41,16 +41,17 @@ pub async fn office_checks(
             .find(|service| service.id == id)
             .map(|service| service.health)
     };
-    let (directory, smb, runner) = tokio::join!(
+    let (directory, smb, runner, backup) = tokio::join!(
         directory_check(),
         smb_check("127.0.0.1:445".parse().expect("fixed loopback address")),
         runner_check(core_health("docker"), core_health("gitea")),
+        crate::backup_health::current(),
     );
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(serde_json::json!({
             "state": crate::handlers::state_payload(&state, &snapshot),
-            "checks": [directory, smb, runner],
+            "checks": [directory, smb, runner, backup],
         })),
     )
         .into_response()

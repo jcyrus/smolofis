@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh the office backup status for the private console
+ConditionPathIsMountPoint=/etc/smolofis
+ConditionPathIsMountPoint=/var/lib/smolofis
+
+[Timer]
+OnBootSec=10s
+OnUnitInactiveSec=30s
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target

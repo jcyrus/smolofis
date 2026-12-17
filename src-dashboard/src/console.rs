@@ -69,6 +69,7 @@ struct ServiceView {
 #[template(path = "console.html")]
 struct ConsoleTemplate {
     signed_in: bool,
+    backup: Option<crate::backup_health::Check>,
     directory_enabled: bool,
     account_writes: bool,
     share_writes: bool,
@@ -208,6 +209,11 @@ async fn page(
     };
     let template = ConsoleTemplate {
         signed_in: admin.is_some(),
+        backup: if admin.is_some() && page == "home" {
+            Some(crate::backup_health::current().await)
+        } else {
+            None
+        },
         directory_enabled,
         account_writes,
         share_writes,
@@ -419,6 +425,7 @@ mod tests {
                         .contains_key(header::CONTENT_SECURITY_POLICY));
                     let body = response.text().await.unwrap();
                     assert!(body.contains("Read-only preview"));
+                    assert!(!body.contains("data-office-service="));
                     assert!(!body.contains("data-run-identity"));
                     assert!(body.contains("/assets/console.js"));
                 }

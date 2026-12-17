@@ -1,0 +1,22 @@
+[Unit]
+Description=Summarize local office backup status for the private console
+RequiresMountsFor=/etc/smolofis /var/lib/smolofis
+ConditionPathIsMountPoint=/etc/smolofis
+ConditionPathIsMountPoint=/var/lib/smolofis
+
+[Service]
+Type=oneshot
+Group=smolofis-panel
+RuntimeDirectory=smolofis-backup-health
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+UMask=0027
+ExecStart=/usr/bin/python3 -I /usr/local/lib/smolofis/directory-bootstrap.py sample-backup-health
+TimeoutStartSec=10
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+CapabilityBoundingSet=

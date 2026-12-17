@@ -242,6 +242,58 @@ def office_member(password, hostname='office-files', username=TARGET):
         run('docker', 'rm', '-f', member_id)
 
 
+def backup_sample(*, refresh=True):
+    if refresh:
+        systemctl('start', 'smolofis-backup-health.service')
+    path = Path('/run/smolofis-backup-health/state')
+    stat = path.stat()
+    assert stat.st_mode & 0o777 == 0o640 and stat.st_uid == 0
+    assert stat.st_gid == pwd.getpwnam('smolofis-panel').pw_gid
+    return json.loads(path.read_text())
+
+
+def check_backup_health(request):
+    policy = CONFIG / 'office-vault-schedule.json'
+    report = DOMAIN.parents[1] / 'office-vault-status.json'
+    assert not os.path.lexists(policy) and not os.path.lexists(report)
+    systemctl('is-active', 'smolofis-backup-health.timer')
+
+    def check(label, *, refresh=True):
+        sample = backup_sample(refresh=refresh)
+        status, body, headers = request('/api/console/service-health')
+        assert status == 200 and headers['Cache-Control'] == 'no-store'
+        backup, = [item for item in json.loads(body)['checks'] if item['id'] == 'backup']
+        assert backup['label'] == label, backup
+        status, html, _ = request('/console')
+        assert status == 200 and b'data-office-service="backup"' in html and label.encode() in html
+        assert b'private-fixture' not in body + html + json.dumps(sample).encode()
+        return backup
+
+    # The timer has been running since boot. Verify its own sample and only
+    # start the sampler manually for the three changes below, so the fixture
+    # stays within systemd's start limit even just after a timer tick.
+    assert check('Not scheduled', refresh=False)['health'] == 'unknown'
+    try:
+        # No timer activation or repository access during the synthetic age check.
+        write_json(policy, dict(version=1, mode='upload', max_age_hours=1, keep=2, prune=False))
+        assert check('Timer stopped')['health'] == 'offline'
+        now = int(time.time())
+        stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(now - 7200))
+        write_json(report, dict(version=1, state='success', phase='complete', verified=True,
+                                snapshot=stamp, last_success=dict(at=now, snapshot=stamp), hint='private-fixture'))
+        check_result = check('Overdue')
+        assert check_result['health'] == 'offline' and '2h' in check_result['detail']
+        core_status, core_body, _ = request('/api/state')
+        assert core_status == 200 and 'checks' not in json.loads(core_body)
+        assert b'private-fixture' not in core_body
+        report.write_text('invalid private-fixture')
+        assert check('Unavailable')['health'] == 'unknown'
+    finally:
+        policy.unlink(missing_ok=True)
+        report.unlink(missing_ok=True)
+    print('PASS: authenticated backup health flags stale data despite recent upload and excludes private fields')
+
+
 def verify_offsite(files, stamp, command, refused):
     # Third host, no bind mounts, only the encrypted repository survives the
     # drill's removal of both snapshots from their original backup trees.
@@ -315,8 +367,11 @@ def verify_offsite(files, stamp, command, refused):
             if report['state'] not in ('running', 'never'):
                 break
             time.sleep(2)
-        systemctl('stop', timer)
         assert report['state'] == 'success' and report['verified'] and report['snapshot'] == stamp, report
+        sample = backup_sample()
+        assert sample['state'] == 'success' and sample['timer'] and sample['max_age_hours'] == 24
+        assert set(sample) == {'state', 'timer', 'snapshot', 'max_age_hours'}
+        systemctl('stop', timer)
         script(files, 'smbcontrol smbd ping; smbcontrol smbd shutdown; sleep 2')
         print('PASS: opted-in vault timer verified a recent backup with SMB online')
         assert command('office-vault', 'list') == stamp
@@ -334,6 +389,8 @@ def verify_offsite(files, stamp, command, refused):
         receipt = status()
         assert receipt['state'] == 'failed' and receipt['phase'] == 'repository', receipt
         assert receipt['last_success'] == report['last_success'] and not receipt['verified']
+        assert backup_sample() == dict(sample, state='failed', timer=False)
+        print('PASS: private backup health sample preserved the verified point after a failed transfer')
         journal = run('journalctl', '-b', '--no-pager', '-u', unit)
         assert b'Office vault failed during repository' in journal
         assert all(value not in journal + json.dumps(receipt).encode()
@@ -565,6 +622,7 @@ def exercise(db, tls, passwords, uid):
                 'docker', 'gitea', 'coolify',
             }
             print('PASS: authenticated Service Health reports directory, SMB, and paused runner')
+            check_backup_health(request)
 
             status, html, _ = request('/console/people')
             assert status == 200

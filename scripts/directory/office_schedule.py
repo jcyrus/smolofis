@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
@@ -18,6 +19,7 @@ POLICY = vault.CONFIG / 'office-vault-schedule.json'
 REPORT = 'office-vault-status.json'
 LOCK = Path('/run/smolofis-office-vault.lock')
 MAINTENANCE = Path('/run/smolofis-gitea-maintenance.lock')
+SAMPLE = Path('/run/smolofis-backup-health/state')
 HINTS = {
     'policy': 'Check the schedule file, owner, permissions and fields.',
     'maintenance': 'Check concurrent maintenance and unfinished directory recovery.',
@@ -38,10 +40,14 @@ def validate_policy(data):
     return data
 
 
-def recent(name, hours, now):
+def snapshot_time(name):
     require(vault.STAMP.fullmatch(name), 'No completed office backup')
     point = datetime.strptime(name, '%Y%m%dT%H%M%SZ').replace(tzinfo=timezone.utc)
-    require(0 <= now - point.timestamp() <= hours * 3600, 'Stale or future recovery point')
+    return int(point.timestamp())
+
+
+def recent(name, hours, now):
+    require(0 <= now - snapshot_time(name) <= hours * 3600, 'Stale or future recovery point')
 
 
 @contextmanager
@@ -140,16 +146,68 @@ def run(ad):
     return 0
 
 
+def status(ad):
+    report = read(ad)
+    if report['state'] != 'running':
+        return report
+    # Only probe the lock for an in-progress report. Reading health must not
+    # create a lock file or routinely compete with the start of a backup.
+    try:
+        with LOCK.open('rb') as stream:
+            fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return report
+    except FileNotFoundError:
+        pass  # /run was cleared by a reboot.
+    report = read(ad)
+    if report['state'] == 'running':
+        report.update(state='interrupted', hint='Inspect both hosts before retrying.')
+    return report
+
+
+def health(ad):
+    try:
+        policy = validate_policy(ad.read_json(POLICY, limit=1024, private=True))
+    except FileNotFoundError:
+        return {'state': 'disabled'}
+    timer = subprocess.run(['/usr/bin/systemctl', 'show', '--property=ActiveState', '--value',
+                            'smolofis-office-vault.timer'], check=True, capture_output=True, timeout=3)
+    report = status(ad)
+    state = report['state']
+    require(state in ('never', 'running', 'success', 'failed', 'interrupted'), 'Invalid job state')
+    if state != 'never':
+        require(report['version'] == 1, 'Unknown report version')
+    last = report.get('last_success')
+    if state == 'success':
+        require(report['verified'] is True and report['phase'] == 'complete'
+                and report['snapshot'] == last['snapshot'], 'Incomplete success')
+    # Allowlist the only fields visible to the unprivileged console. A recent
+    # transfer of an older snapshot must not reset the age of the data.
+    return dict(state=state, timer=timer.stdout.strip() == b'active',
+                snapshot=snapshot_time(last['snapshot']) if last is not None else None,
+                max_age_hours=policy['max_age_hours'])
+
+
+def publish_health(ad):
+    try:
+        sample = health(ad)
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
+        sample = {'state': 'unavailable'}
+    with tempfile.NamedTemporaryFile(mode='w', dir=SAMPLE.parent, delete=False) as stream:
+        path = Path(stream.name)
+        try:
+            json.dump(sample, stream)
+            stream.flush()
+            os.fchmod(stream.fileno(), 0o640)
+            os.replace(path, SAMPLE)
+        finally:
+            path.unlink(missing_ok=True)
+
+
 def execute(ad, action):
     if action == 'run':
         with locked(LOCK):
             return run(ad)
-    try:
-        with locked(LOCK):
-            report = read(ad)
-            if report['state'] == 'running':
-                report.update(state='interrupted', hint='Inspect both hosts before retrying.')
-    except BlockingIOError:
-        report = read(ad)
+    report = status(ad)
     print(json.dumps(report, sort_keys=True))
     return int(report['state'] in ('failed', 'interrupted'))
