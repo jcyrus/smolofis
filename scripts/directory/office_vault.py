@@ -167,7 +167,7 @@ def member_transfer(member, request, source, validate):
 def arguments(argv):
     parser = argparse.ArgumentParser(prog='smolofis-backup office-vault', allow_abbrev=False)
     actions = parser.add_subparsers(dest='action', required=True)
-    for action in ('list', 'run', 'status'):
+    for action in ('list', 'run', 'status', 'test-alert'):
         actions.add_parser(action)
     actions.add_parser('init').add_argument('repository', choices=('appliance', 'member'))
     for action in ('store', 'fetch'):
@@ -180,6 +180,9 @@ def arguments(argv):
 
 def execute(ad, argv):
     args = arguments(argv)
+    if args.action == 'test-alert':
+        import office_alerts
+        return office_alerts.execute(ad, test=True)
     if args.action in ('run', 'status'):
         import office_schedule
         return office_schedule.execute(ad, args.action)

@@ -1,0 +1,12 @@
+[Unit]
+Description=Check scheduled office backups for notification conditions
+ConditionPathIsMountPoint=/etc/smolofis
+ConditionPathExists=/etc/smolofis/office-vault-alert.json
+
+[Timer]
+OnActiveSec=1min
+OnUnitInactiveSec=5min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

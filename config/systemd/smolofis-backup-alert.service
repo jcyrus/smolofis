@@ -1,0 +1,24 @@
+[Unit]
+Description=Notify the configured HTTPS receiver about scheduled backup problems
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/etc/smolofis /var/lib/smolofis
+ConditionPathIsMountPoint=/etc/smolofis
+ConditionPathIsMountPoint=/var/lib/smolofis
+ConditionPathExists=/etc/smolofis/office-vault-alert.json
+ConditionPathExists=/etc/smolofis/office-vault-schedule.json
+
+[Service]
+Type=oneshot
+StateDirectory=smolofis/office-vault-alerts
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/python3 -I /usr/local/lib/smolofis/directory-bootstrap.py backup-alert
+TimeoutStartSec=30s
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+NoNewPrivileges=yes
+CapabilityBoundingSet=

@@ -631,7 +631,7 @@ def change_managed_account(domain, directory, guid, username, password, action, 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     restore = sys.argv[1:2] in (['restore-directory'], ['office-restore'])
-    parser.add_argument('command', choices=('prepare', 'status', 'backup', 'restore-directory', 'verify-snapshot', 'office-backup', 'office-restore', 'office-vault', 'sample-backup-health', 'runtime-check', 'runtime-probe', 'account-create', 'account-reset', 'account-disable', 'group-add', 'group-remove', 'offboarding-check'))
+    parser.add_argument('command', choices=('prepare', 'status', 'backup', 'restore-directory', 'verify-snapshot', 'office-backup', 'office-restore', 'office-vault', 'sample-backup-health', 'backup-alert', 'runtime-check', 'runtime-probe', 'account-create', 'account-reset', 'account-disable', 'group-add', 'group-remove', 'offboarding-check'))
     if restore:
         parser.add_argument('name')
         parser.add_argument('--yes', action='store_true', required=True)
@@ -644,6 +644,10 @@ def main():
     trusted(ROOT, directory=True)
     filesystem = subprocess.run(['/usr/bin/findmnt', '-n', '-o', 'FSTYPE', '--mountpoint', str(ROOT)], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
     require(filesystem in ('ext4', 'xfs', 'btrfs'), 'Validated native ACL-capable data filesystem required')
+    if args.command == 'backup-alert':
+        sys.path.insert(0, '/usr/local/lib/smolofis')
+        import office_alerts
+        return office_alerts.execute(sys.modules[__name__])
     if args.command == 'sample-backup-health':
         sys.path.insert(0, '/usr/local/lib/smolofis')
         import office_schedule

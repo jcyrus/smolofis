@@ -252,6 +252,98 @@ def backup_sample(*, refresh=True):
     return json.loads(path.read_text())
 
 
+def check_backup_alerts(report):
+    # Only the disposable installed guest runs this loopback receiver.
+    timer = 'smolofis-backup-alert.timer'
+    unit = 'smolofis-backup-alert.service'
+    dropin = Path('/run/systemd/system') / (timer + '.d')
+    settings = CONFIG / 'office-vault-alert.json'
+    ca = CONFIG / 'office-vault-alert-ca.pem'
+    key = WORK / 'receiver.key'
+    receipt = DOMAIN.parents[1] / 'office-vault-alerts/delivered.json'
+    assert all(not os.path.lexists(path) for path in (dropin, settings, ca, key, receipt))
+    assert systemctl('is-enabled', timer).strip() == b'enabled'
+    assert systemctl('show', '--property=ActiveState', '--value', timer).strip() == b'inactive'
+    token = secrets.token_hex(24)
+    endpoint = '/' + secrets.token_hex(16)
+    received = []
+
+    class Receiver(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            ok = (self.path == endpoint and self.headers.get('Authorization') == 'Bearer ' + token
+                  and self.headers.get('Content-Type') == 'application/json')
+            received.append((ok, payload))
+            self.send_response(503 if len(received) == 2 else 204)
+            self.end_headers()
+
+    try:
+        run('openssl', 'req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+            '-subj', '/CN=local-alert', '-addext', 'subjectAltName=IP:127.0.0.1',
+            '-addext', 'basicConstraints=critical,CA:FALSE', '-addext', 'extendedKeyUsage=serverAuth',
+            '-addext', 'keyUsage=critical,digitalSignature,keyEncipherment',
+            '-keyout', key, '-out', ca, stderr=subprocess.DEVNULL)
+        ca.chmod(0o600)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(ca, key)
+        with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Receiver) as server:
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                config = dict(version=1, url=f'https://127.0.0.1:{server.server_port}{endpoint}',
+                              source='test-office', bearer=token)
+                write_json(settings, config)
+                command = ['smolofis-backup', 'office-vault', 'test-alert']
+                denied = subprocess.run(command, capture_output=True, timeout=20)
+                assert denied.returncode and not received
+                settings.write_text(json.dumps(dict(config, private_ca=True)))
+                settings.chmod(0o400)
+                assert subprocess.run(command, capture_output=True, timeout=20).returncode and not received
+                settings.chmod(0o600)
+                run(*command)
+                assert len(received) == 1 and not receipt.exists()
+                dropin.mkdir()
+                (dropin / 'fixture.conf').write_text('[Timer]\nOnActiveSec=\nOnActiveSec=1s\nAccuracySec=1s\n')
+                systemctl('daemon-reload')
+                systemctl('start', timer)
+                deadline = time.monotonic() + 45
+                while systemctl('show', '--property=ActiveState', '--value', unit).strip() != b'failed':
+                    assert time.monotonic() < deadline, 'Expected a rejected alert'
+                    time.sleep(1)
+                systemctl('stop', timer)
+                assert len(received) == 2 and not receipt.exists()
+                original = report.read_bytes()
+                systemctl('start', unit)  # Retry after HTTP 503.
+                systemctl('start', unit)  # Already accepted.
+                assert len(received) == 3 and report.read_bytes() == original
+                report.write_text(json.dumps(dict(json.loads(original), state='failed', phase='upload',
+                                                  started_at=int(time.time()), verified=False)))
+                systemctl('start', unit)
+                assert [item['events'] for _, item in received] == [['test'], ['overdue'], ['overdue'], ['failed']]
+                for ok, item in received:
+                    assert ok and item['source'] == 'test-office' and item['version'] == 1
+                    assert set(item) == {'version', 'source', 'events', 'message'}
+                assert receipt.stat().st_mode & 0o777 == 0o600
+                evidence = (run('journalctl', '-b', '--no-pager', '-u', unit) + receipt.read_bytes()
+                            + denied.stdout + denied.stderr + json.dumps(received).encode())
+                assert all(secret.encode() not in evidence for secret in (token, endpoint, 'private-fixture'))
+                write_json(WORK / 'alert-receipt.json', json.loads(receipt.read_text()))
+                print('PASS: opted-in HTTPS backup alerts verify TLS, retry rejection, suppress duplicates and redact secrets')
+            finally:
+                server.shutdown()
+    finally:
+        systemctl('stop', timer)
+        for path in (settings, ca, key):
+            path.unlink(missing_ok=True)
+        if dropin.exists():
+            (dropin / 'fixture.conf').unlink(missing_ok=True)
+            dropin.rmdir()
+            systemctl('daemon-reload')
+
+
 def check_backup_health(request):
     policy = CONFIG / 'office-vault-schedule.json'
     report = DOMAIN.parents[1] / 'office-vault-status.json'
@@ -286,6 +378,7 @@ def check_backup_health(request):
         core_status, core_body, _ = request('/api/state')
         assert core_status == 200 and 'checks' not in json.loads(core_body)
         assert b'private-fixture' not in core_body
+        check_backup_alerts(report)
         report.write_text('invalid private-fixture')
         assert check('Unavailable')['health'] == 'unknown'
     finally:
@@ -924,6 +1017,11 @@ def prepare(tls):
 
 
 def verify(recover):
+    receipt = DOMAIN.parents[1] / 'office-vault-alerts/delivered.json'
+    assert receipt.stat().st_mode & 0o777 == 0o600
+    assert json.loads(receipt.read_text()) == json.loads((WORK / 'alert-receipt.json').read_text())
+    assert not (CONFIG / 'office-vault-alert.json').exists()
+    print('PASS: private alert receipt survived boot without restoring notification credentials')
     report = DOMAIN.parents[1] / 'office-vault-status.json'
     assert report.stat().st_mode & 0o777 == 0o600
     assert json.loads(report.read_text()) == json.loads((WORK / 'vault-report.json').read_text())

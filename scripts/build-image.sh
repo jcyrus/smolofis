@@ -350,6 +350,7 @@ install -o root -g root -m 0644 "${SCRIPT_DIR}/directory/offboarding.py" \
     "${SCRIPT_DIR}/directory/directory_recovery.py" \
     "${SCRIPT_DIR}/directory/office_recovery.py" \
     "${SCRIPT_DIR}/directory/office_vault.py" \
+    "${SCRIPT_DIR}/directory/office_alerts.py" \
     "${SCRIPT_DIR}/directory/office_schedule.py" \
     "${SCRIPT_DIR}/directory/offboarding-runner.py" "${SCRIPT_DIR}/directory/gitea_browser.py" \
     "${ROOTFS}/usr/local/lib/smolofis/"
@@ -368,8 +369,10 @@ install -o root -g root -m 0644 \
     "${REPO_ROOT}/config/systemd/smolofis-office-vault.service" \
     "${REPO_ROOT}/config/systemd/smolofis-office-vault.timer" \
     "${REPO_ROOT}/config/systemd/smolofis-panel.service" \
+    "${REPO_ROOT}/config/systemd/smolofis-backup-alert.service" \
     "${REPO_ROOT}/config/systemd/smolofis-backup-health.service" \
     "${REPO_ROOT}/config/systemd/smolofis-runner-health.service" \
+    "${REPO_ROOT}/config/systemd/smolofis-backup-alert.timer" \
     "${REPO_ROOT}/config/systemd/smolofis-backup-health.timer" \
     "${REPO_ROOT}/config/systemd/smolofis-runner-health.timer" \
     "${REPO_ROOT}/config/systemd/smolofis-infrastructure.service" \
@@ -512,6 +515,7 @@ fi
 
 systemctl --root="${ROOTFS}" enable \
     smolofis-panel.service \
+    smolofis-backup-alert.timer \
     smolofis-backup-health.timer \
     smolofis-runner-health.timer \
     smolofis-infrastructure.service \

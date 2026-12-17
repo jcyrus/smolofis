@@ -295,7 +295,8 @@ The local sampler reads the private policy and job report without contacting
 either repository. It shares only the job state, timer activity, snapshot
 time and age limit with the panel through a temporary root-owned file.
 The panel rejects samples older than 90 seconds. The check cannot detect
-a remote copy deleted after verification or send an external alert.
+a remote copy deleted after verification. [HTTPS alerts](#opt-in-to-https-alerts)
+run independently of the console.
 
 ### Check failures
 
@@ -320,4 +321,67 @@ deleting them. Inspect both hosts after an interrupted run. Check repository
 access and remaining pairs before retrying a retention failure. For a
 failed transfer after capture, use `office-vault store` with the recorded
 timestamp to retry only that transfer. Reports and journal messages stay
-on the appliance. No email or external notification is configured.
+on the appliance. External notifications require separate opt-in.
+
+### Opt in to HTTPS alerts
+
+Configure the [backup schedule](#schedule-off-host-backups) first. Choose a
+receiver you control that accepts JSON over HTTPS and returns a 2xx status
+when it accepts an event. The alert service checks the local job report
+every five minutes. It runs independently of backups and the browser.
+
+Create `/etc/smolofis/office-vault-alert.json` as a root-owned regular
+file with mode 0600. Use a neutral alias for `source` because the appliance
+sends it with every event. Start with a letter or digit and use up to
+63 ASCII letters, digits, dots, underscores or hyphens.
+
+```json
+{
+  "version": 1,
+  "source": "office-1",
+  "url": "https://alerts.example.org/hooks/office",
+  "bearer": "REPLACE_WITH_RECEIVER_TOKEN"
+}
+```
+
+Replace the example URL and token. Omit `bearer` if the receiver uses a
+secret URL. Keep secrets out of command arguments. The client checks TLS
+certificates and hostnames, connects directly and refuses redirects. For
+a private CA, set `"private_ca": true` and install its trusted PEM bundle at
+`/etc/smolofis/office-vault-alert-ca.pem` with owner root and mode 0600.
+This bundle replaces system trust for this connection. Keep copies of both
+files separately. The standard configuration backup excludes them.
+
+The first command sends a real `test` message. Confirm receipt before
+starting the timer. The timer also starts at boot when the alert file is
+present. The first check runs about a minute after activation.
+
+```sh
+sudo smolofis-backup office-vault test-alert
+sudo systemctl start smolofis-backup-alert.timer
+systemctl list-timers smolofis-backup-alert.timer
+sudo journalctl -u smolofis-backup-alert.service --no-pager -n 30
+```
+
+The service reports failed or interrupted jobs and overdue recovery
+points. Age uses the last successful snapshot time. Before the first
+success the grace period is `max_age_hours` from the schedule file's
+modification time. Editing that policy resets this initial grace period.
+The receiver gets only the version, alias, new event codes and a fixed
+message. For example, a failed job and overdue data can appear together.
+
+```json
+{"version":1,"source":"office-1","events":["failed","overdue"],"message":"The scheduled office backup failed. The office recovery point is overdue."}
+```
+
+Check both hosts before retrying an `interrupted` backup. A private
+local receipt suppresses repeat alerts across reboots. Each new failed
+job can alert again. Rejected or timed-out deliveries retry on the next
+check while the condition persists. A lost reply or receipt can lead to
+a duplicate. A failure that clears between checks can go unreported.
+Monitor the timer and journal separately for delivery failures. An offline
+appliance cannot send notifications.
+
+To stop notifications, stop `smolofis-backup-alert.timer`, let any active
+delivery finish and move the alert configuration out of `/etc/smolofis`.
+This leaves the backup schedule and local status checks intact.

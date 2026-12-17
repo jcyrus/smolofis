@@ -165,14 +165,7 @@ def status(ad):
     return report
 
 
-def health(ad):
-    try:
-        policy = validate_policy(ad.read_json(POLICY, limit=1024, private=True))
-    except FileNotFoundError:
-        return {'state': 'disabled'}
-    timer = subprocess.run(['/usr/bin/systemctl', 'show', '--property=ActiveState', '--value',
-                            'smolofis-office-vault.timer'], check=True, capture_output=True, timeout=3)
-    report = status(ad)
+def verified_snapshot(report):
     state = report['state']
     require(state in ('never', 'running', 'success', 'failed', 'interrupted'), 'Invalid job state')
     if state != 'never':
@@ -181,10 +174,22 @@ def health(ad):
     if state == 'success':
         require(report['verified'] is True and report['phase'] == 'complete'
                 and report['snapshot'] == last['snapshot'], 'Incomplete success')
+    return snapshot_time(last['snapshot']) if last is not None else None
+
+
+def health(ad):
+    try:
+        policy = validate_policy(ad.read_json(POLICY, limit=1024, private=True))
+    except FileNotFoundError:
+        return {'state': 'disabled'}
+    timer = subprocess.run(['/usr/bin/systemctl', 'show', '--property=ActiveState', '--value',
+                            'smolofis-office-vault.timer'], check=True, capture_output=True, timeout=3)
+    report = status(ad)
+    snapshot = verified_snapshot(report)
     # Allowlist the only fields visible to the unprivileged console. A recent
     # transfer of an older snapshot must not reset the age of the data.
-    return dict(state=state, timer=timer.stdout.strip() == b'active',
-                snapshot=snapshot_time(last['snapshot']) if last is not None else None,
+    return dict(state=report['state'], timer=timer.stdout.strip() == b'active',
+                snapshot=snapshot,
                 max_age_hours=policy['max_age_hours'])
 
 
