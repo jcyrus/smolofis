@@ -170,7 +170,8 @@ arranged maintenance window. The [signed-in console](docs/office-recovery.md#che
 warns when the last verified recovery point is overdue. For the full job
 report, run `sudo smolofis-backup office-vault status`. You can also
 [enable HTTPS alerts](docs/office-recovery.md#opt-in-to-https-alerts)
-for failed, interrupted and overdue backups.
+for failed, interrupted and overdue backups. Check **Backup alerts** in the
+signed-in console to see whether the receiver accepted the latest alert.
 
 ---
 

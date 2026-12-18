@@ -650,8 +650,10 @@ def main():
         return office_alerts.execute(sys.modules[__name__])
     if args.command == 'sample-backup-health':
         sys.path.insert(0, '/usr/local/lib/smolofis')
+        import office_alerts
         import office_schedule
         office_schedule.publish_health(sys.modules[__name__])
+        office_alerts.publish_health(sys.modules[__name__])
         return 0
     if args.command == 'office-vault':
         sys.path.insert(0, '/usr/local/lib/smolofis')
