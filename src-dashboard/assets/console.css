@@ -111,16 +111,18 @@ body[data-phase="degraded"] .status-on-wallpaper { color: #843c30; }
 .status-facts span { display: block; font-size: 12px; }
 .status-facts strong { display: block; margin-top: 3px; font-size: 16px; font-weight: 550; font-variant-numeric: tabular-nums; }
 .status-facts strong span { display: inline; font: inherit; }
-.backup-summary { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 16px; margin-top: 16px; padding: 18px 24px; border-radius: var(--radius); background: var(--surface); }
-.backup-summary > .icon { color: var(--muted); }
-.backup-summary h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 15px; }
-.backup-summary p { margin-top: 3px; color: var(--muted); font-size: 13px; }
-.backup-summary[data-health="offline"] { background: var(--red-soft); }
-.backup-summary[data-health="offline"] > .icon { color: var(--red); }
-.backup-summary[data-health="offline"] p { color: var(--ink); }
+.backup-summary { margin-top: 16px; border-radius: var(--radius); background: var(--surface); overflow: hidden; }
+.backup-row + .backup-row { border-top: 1px solid var(--line); }
+.backup-row { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 16px; padding: 16px 24px; }
+.backup-row > .icon { color: var(--muted); }
+.backup-row h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 15px; }
+.backup-row p { margin-top: 3px; color: var(--muted); font-size: 13px; }
+.backup-row[data-health="offline"] { background: var(--red-soft); }
+.backup-row[data-health="offline"] > .icon { color: var(--red); }
+.backup-row[data-health="offline"] p { color: var(--ink); }
 @media (max-width: 680px) {
-  .backup-summary { grid-template-columns: auto 1fr; align-items: start; gap: 10px; padding: 16px; }
-  .backup-summary .text-link { grid-column: 2; justify-self: start; }
+  .backup-row { grid-template-columns: auto 1fr; align-items: start; gap: 10px; padding: 16px; }
+  .backup-row .text-link { grid-column: 2; justify-self: start; }
 }
 .section { margin-top: 32px; }
 .section-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 17px; }

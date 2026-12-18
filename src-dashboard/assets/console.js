@@ -262,9 +262,9 @@
   function markOfficeChecksUnavailable() {
     if (!officeChecks) return;
     if (officeChecks.matches(".backup-summary")) {
-      officeChecks.dataset.health = "unknown";
+      officeRows.forEach((row) => { row.dataset.health = "unknown"; });
       text("[data-office-status]", "Unavailable");
-      text("[data-office-detail]", "Could not refresh backup status. Check the local backup report.");
+      text("[data-office-detail]", "Could not refresh status. Check the appliance or try again.");
       return;
     }
     text("[data-office-check-state]", hasOfficeResults ? "Showing last results" : "Checks unavailable");

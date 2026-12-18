@@ -5,6 +5,7 @@ use std::os::unix::fs::MetadataExt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SAMPLE: &str = "/run/smolofis-backup-health/state";
+const ALERT_SAMPLE: &str = "/run/smolofis-backup-health/alerts";
 const MAX_AGE: Duration = Duration::from_secs(90);
 
 #[derive(Serialize)]
@@ -45,29 +46,45 @@ struct Sample {
     max_age_hours: Option<u64>,
 }
 
-pub async fn current() -> Check {
-    tokio::task::spawn_blocking(read_sample)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| {
+pub async fn current() -> (Check, Check) {
+    let (backup, alerts) = tokio::task::spawn_blocking(|| {
+        (
+            read_sample(SAMPLE, interpret),
+            read_sample(ALERT_SAMPLE, interpret_alert),
+        )
+    })
+    .await
+    .unwrap_or_default();
+    (
+        backup.unwrap_or_else(|| {
             check(
                 "unknown",
                 "Unavailable",
                 "No recent backup status is available. Check the schedule and local backup report.",
             )
-        })
+        }),
+        alerts.unwrap_or_else(|| {
+            alert(
+                "unknown",
+                "Unavailable",
+                "Check the local notification settings and status sampler.",
+            )
+        }),
+    )
 }
 
-fn read_sample() -> Option<Check> {
-    let file = std::fs::File::open(SAMPLE).ok()?;
+fn read_sample(
+    path: &str,
+    parse: fn(&[u8], SystemTime, SystemTime) -> Option<Check>,
+) -> Option<Check> {
+    let file = std::fs::File::open(path).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o777 != 0o640 || meta.len() > 512 {
         return None;
     }
     let mut bytes = Vec::new();
     file.take(513).read_to_end(&mut bytes).ok()?;
-    interpret(&bytes, meta.modified().ok()?, SystemTime::now())
+    parse(&bytes, meta.modified().ok()?, SystemTime::now())
 }
 
 fn interpret(bytes: &[u8], modified: SystemTime, now: SystemTime) -> Option<Check> {
@@ -145,6 +162,96 @@ fn interpret(bytes: &[u8], modified: SystemTime, now: SystemTime) -> Option<Chec
     Some(check(health, label, detail))
 }
 
+fn alert(health: &'static str, label: &'static str, detail: impl Into<String>) -> Check {
+    Check {
+        id: "alerts",
+        health,
+        label,
+        detail: detail.into(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AlertSample {
+    state: String,
+    timer: Option<bool>,
+    checked: Option<u64>,
+    attempt: Option<u64>,
+    accepted: Option<u64>,
+}
+
+fn interpret_alert(bytes: &[u8], modified: SystemTime, now: SystemTime) -> Option<Check> {
+    if bytes.len() > 512 || now.duration_since(modified).ok()? > MAX_AGE {
+        return None;
+    }
+    let sample: AlertSample = serde_json::from_slice(bytes).ok()?;
+    let timer = match sample.state.as_str() {
+        "disabled" => {
+            return Some(alert(
+                "unknown",
+                "Not configured",
+                "No HTTPS receiver is configured.",
+            ))
+        }
+        "unscheduled" => {
+            return Some(alert(
+                "unknown",
+                "No schedule",
+                "Configure a backup schedule to start checking alerts.",
+            ))
+        }
+        "waiting" | "idle" | "idle_failed" | "failed" | "accepted" | "error" => sample.timer?,
+        _ => return None,
+    };
+    let now = now.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    if sample.checked.is_some_and(|t| t == 0 || t > now)
+        || sample.attempt > sample.checked
+        || sample.accepted > sample.attempt
+        || sample.attempt == Some(0)
+        || sample.accepted == Some(0)
+        || (sample.state == "waiting") != sample.checked.is_none()
+        || (sample.state == "accepted" && sample.accepted != sample.checked)
+        || (sample.state == "failed" && sample.attempt != sample.checked)
+        || (sample.state == "idle_failed" && sample.attempt.is_none())
+        || (sample.state == "idle" && sample.attempt != sample.accepted)
+    {
+        return None;
+    }
+    // A fresh sampler can still be reporting an old five-minute notifier check.
+    let stale = sample.checked.is_some_and(|t| now - t > 12 * 60);
+    let (health, label, message) = match sample.state.as_str() {
+        "failed" => ("offline", "Delivery failed", "The receiver did not confirm the last alert. Check connectivity and receiver settings."),
+        "error" => ("offline", "Check failed", "Check the local alert service journal and backup report."),
+        _ if !timer => ("offline", "Timer stopped", "The notification timer is inactive. Check the timer on the appliance."),
+        _ if stale => ("offline", "Check overdue", "The notifier has missed two checks. Inspect the local alert service."),
+        "waiting" => ("pending", "Awaiting check", "The timer is active. No check has run for this configuration yet."),
+        "idle_failed" => ("unknown", "Last send failed", "No alert is due now. Check the receiver before the next delivery."),
+        "idle" if sample.attempt.is_none() => ("unknown", "No alerts sent", "Checks are running. No scheduled delivery has been attempted."),
+        _ => ("online", "Accepted", "The receiver acknowledged the last scheduled alert."),
+    };
+    let elapsed = |t| match (now - t) / 60 {
+        0 => "less than a minute ago".to_owned(),
+        mins if mins < 60 => format!("{mins}m ago"),
+        mins => format!("{}h {}m ago", mins / 60, mins % 60),
+    };
+    let mut detail = message.to_owned();
+    if let Some(attempt) = sample.attempt.filter(|t| {
+        Some(*t) != sample.accepted || matches!(sample.state.as_str(), "failed" | "idle_failed")
+    }) {
+        detail.push_str(&format!(" Delivery failed {}.", elapsed(attempt)));
+    }
+    if let Some(accepted) = sample.accepted {
+        detail.push_str(&format!(" Last accepted {}.", elapsed(accepted)));
+    }
+    if !timer && label != "Timer stopped" {
+        detail.push_str(" The notification timer is inactive.");
+    } else if timer && stale && label != "Check overdue" {
+        detail.push_str(" The notification check is overdue.");
+    }
+    Some(alert(health, label, detail))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,6 +268,57 @@ mod tests {
     fn at_now(data: &[u8]) -> Option<Check> {
         let now = UNIX_EPOCH + Duration::from_secs(200_000);
         interpret(data, now, now)
+    }
+
+    #[test]
+    fn delivery_is_separate_from_timer_and_check_freshness() {
+        let now = UNIX_EPOCH + Duration::from_secs(20_000);
+        let parse = |data: serde_json::Value| {
+            interpret_alert(&serde_json::to_vec(&data).unwrap(), now, now).unwrap()
+        };
+        assert_eq!(parse(json!({"state":"disabled"})).label, "Not configured");
+        assert_eq!(parse(json!({"state":"unscheduled"})).label, "No schedule");
+        assert_eq!(
+            parse(json!({"state":"waiting","timer":true})).health,
+            "pending"
+        );
+        let mut data = json!({"state":"idle","timer":true,"checked":20_000});
+        assert_eq!(parse(data.clone()).label, "No alerts sent");
+        data["attempt"] = json!(19_000);
+        data["accepted"] = json!(19_000);
+        assert_eq!(parse(data.clone()).label, "Accepted");
+        data["timer"] = json!(false);
+        assert_eq!(parse(data.clone()).label, "Timer stopped");
+        data["timer"] = json!(true);
+        data["checked"] = json!(19_200);
+        assert_eq!(parse(data.clone()).label, "Check overdue");
+        data["state"] = json!("failed");
+        data["attempt"] = json!(19_200);
+        let failed = parse(data);
+        assert_eq!(
+            (failed.id, failed.label, failed.health),
+            ("alerts", "Delivery failed", "offline")
+        );
+        assert!(failed.detail.contains("Last accepted 16m ago"));
+        assert!(failed.detail.contains("overdue"));
+    }
+
+    #[test]
+    fn delivery_never_trusts_expired_future_or_inconsistent_data() {
+        let now = UNIX_EPOCH + Duration::from_secs(20_000);
+        let valid = br#"{"state":"accepted","timer":true,"checked":20000,"attempt":20000,"accepted":20000}"#;
+        assert_eq!(interpret_alert(valid, now, now).unwrap().health, "online");
+        assert!(interpret_alert(valid, now - Duration::from_secs(91), now).is_none());
+        assert!(interpret_alert(valid, now + Duration::from_secs(1), now).is_none());
+        for bad in [
+            r#"{"state":"accepted","timer":true,"checked":20000}"#,
+            r#"{"state":"idle","timer":true,"checked":20001}"#,
+            r#"{"state":"failed","timer":true,"checked":20000,"attempt":20000,"accepted":20001}"#,
+            r#"{"state":"idle","timer":true,"checked":20000,"url":"private"}"#,
+            r#"{"state":"unexpected","timer":true}"#,
+        ] {
+            assert!(interpret_alert(bad.as_bytes(), now, now).is_none());
+        }
     }
 
     #[test]
