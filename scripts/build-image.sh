@@ -558,6 +558,7 @@ systemctl --root="${ROOTFS}" enable \
     smolofis-console-autostart.timer \
     smolofis-console-firewall.service \
     smolofis-web-cert.timer \
+    smolofis-office-files.service \
     smolofis-backup.timer \
     smolofis-office-vault.timer \
     smolofis-update-verify.service \

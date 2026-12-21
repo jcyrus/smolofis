@@ -161,7 +161,9 @@ EOF
     machine_guid > "${RECORD}"
     [[ -s "${RECORD}" ]] || fail "the member's machine account is missing"
 
-    systemctl enable --now smolofis-office-files.service
+    # The image enables the unit; the config and the join are the opt-in.
+    systemctl is-enabled --quiet smolofis-office-files.service || fail "the image does not enable the service"
+    systemctl start smolofis-office-files.service
     wait_serving 120
     pass "the shipped unit serves from $(member_address)"
     check_status
@@ -169,7 +171,7 @@ EOF
 }
 
 verify() {
-    systemctl is-enabled --quiet smolofis-office-files.service || fail "the service is not enabled"
+    systemctl is-enabled --quiet smolofis-office-files.service || fail "the updated image does not enable the service"
     # The stand-in directory starts with Docker; the service retries until it answers.
     wait_serving 300
     pass "the service started on its own after boot"

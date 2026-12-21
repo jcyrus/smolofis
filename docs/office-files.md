@@ -85,8 +85,16 @@ sudo smolofis-admin office-migrate plan      # read-only: propose a configuratio
 sudo smolofis-admin office-files render      # validate office-files.json and write the member configuration
 sudo smolofis-admin office-files join        # join the directory once, with the directory administrator secret
 sudo smolofis-admin office-files status      # configuration, image, join, container and trust state as JSON
-sudo systemctl enable --now smolofis-office-files.service
+sudo systemctl start smolofis-office-files.service
 ```
+
+The image enables `smolofis-office-files.service`, but it starts only when
+`/etc/smolofis/office-files.json` and the join secret under
+`/var/lib/smolofis/office-files/` both exist. Both live on the data partition,
+so the service keeps running after a signed update or a rollback. A
+`systemctl enable` link would not survive: `/etc/systemd` belongs to the
+system slot. To turn the service off for good, stop it and move
+`office-files.json` aside.
 
 `office-migrate plan` reads the standalone `smb.conf` and its account names
 (not passwords). It prints the current shares, the accounts that use them, a
@@ -121,7 +129,7 @@ installed appliance:
   that stands in for the appliance directory, using the appliance's own
   directory plan and bootstrap administrator secret. The test keeps
   `smolofis-directory.service` disabled. It then writes `office-files.json`,
-  runs `smolofis-admin office-files join`, enables the shipped unit and checks
+  runs `smolofis-admin office-files join`, starts the shipped unit and checks
   access.
 - `verify`, after the updated slot boots and again after the rollback: the
   unit started on its own, the member kept the same machine account in the
