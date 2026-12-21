@@ -69,7 +69,7 @@ struct ServiceView {
 #[template(path = "console.html")]
 struct ConsoleTemplate {
     signed_in: bool,
-    backup: Option<crate::backup_health::Check>,
+    backup: Option<(crate::backup_health::Check, crate::backup_health::Check)>,
     directory_enabled: bool,
     account_writes: bool,
     share_writes: bool,

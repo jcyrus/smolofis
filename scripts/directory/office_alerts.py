@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import ssl
+import subprocess
 import sys
 import time
 from urllib.parse import urlsplit
@@ -15,6 +16,7 @@ from office_vault import CONFIG, require
 
 SETTINGS = CONFIG / 'office-vault-alert.json'
 CA = CONFIG / 'office-vault-alert-ca.pem'
+SAMPLE = schedule.SAMPLE.with_name('alerts')
 MESSAGES = {
     'failed': 'The scheduled office backup failed.',
     'interrupted': 'The scheduled office backup was interrupted.',
@@ -87,6 +89,20 @@ def conditions(ad, now):
     return events
 
 
+class DeliveryFailed(Exception):
+    pass
+
+
+def replace_private(ad, path, data):
+    tmp = path.parent / ('.pending-' + secrets.token_hex(8))
+    ad.exclusive(tmp, json.dumps(data).encode())
+    try:
+        os.replace(tmp, path)
+        ad.sync_directory(path.parent)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def notify(ad, config, target):
     directory = ad.ROOT / 'office-vault-alerts'
     ad.trusted(directory, directory=True, private=True)
@@ -102,17 +118,74 @@ def notify(ad, config, target):
         current[event] = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     pending = [event for event, key in current.items() if previous.get(event) != key]
     if pending:
-        deliver(ad, config, target, pending)
+        try:
+            deliver(ad, config, target, pending)
+        except Exception:
+            raise DeliveryFailed from None
     # Commit only after acceptance. Failed deliveries are retried on the next tick.
     if current != previous:
-        tmp = directory / ('.receipt-' + secrets.token_hex(8))
-        ad.exclusive(tmp, json.dumps(current).encode())
-        try:
-            os.replace(tmp, receipt)
-            ad.sync_directory(directory)
-        finally:
-            tmp.unlink(missing_ok=True)
+        replace_private(ad, receipt, current)
     return bool(pending)
+
+
+def history(ad, config, *, recover=False):
+    # Do not attribute an earlier receiver's success to a replacement.
+    key = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+    empty = dict(receiver=key, state='waiting', checked=None, attempt=None, accepted=None)
+    try:
+        data = ad.read_json(ad.ROOT / 'office-vault-alerts/status.json', limit=1024, private=True)
+        if data['receiver'] != key:
+            return empty
+        require(data['state'] in ('idle', 'accepted', 'failed', 'error', 'idle_failed'), 'Invalid delivery state')
+        for name in ('checked', 'attempt', 'accepted'):
+            require(data[name] is None or (type(data[name]) is int and data[name] > 0), 'Invalid alert time')
+        require(data['checked'] is not None, 'Missing check time')
+        return {name: data[name] for name in empty}
+    except FileNotFoundError:
+        return empty
+    except (ValueError, KeyError, TypeError):
+        # The sampler must reject damaged history. The next completed check
+        # can replace it independently of the duplicate-suppression receipt.
+        if not recover:
+            raise
+        return empty
+
+
+def record(ad, config, result):
+    directory = ad.ROOT / 'office-vault-alerts'
+    ad.trusted(directory, directory=True, private=True)
+    data = history(ad, config, recover=True)
+    now = int(time.time())
+    if result == 'idle' and (data['state'] in ('failed', 'idle_failed') or data['attempt'] != data['accepted']):
+        result = 'idle_failed'
+    data.update(checked=now, state=result)
+    if result in ('accepted', 'failed'):
+        data['attempt'] = now
+    if result == 'accepted':
+        data['accepted'] = now
+    replace_private(ad, directory / 'status.json', data)
+
+
+def health(ad):
+    try:
+        config, _ = settings(ad)
+    except FileNotFoundError:
+        return {'state': 'disabled'}
+    if not os.path.lexists(schedule.POLICY):
+        return {'state': 'unscheduled'}
+    timer = subprocess.run(['/usr/bin/systemctl', 'show', '--property=ActiveState', '--value',
+                            'smolofis-backup-alert.timer'], check=True, capture_output=True, timeout=3)
+    data = history(ad, config)
+    return dict(state=data['state'], timer=timer.stdout.strip() == b'active',
+                checked=data['checked'], attempt=data['attempt'], accepted=data['accepted'])
+
+
+def publish_health(ad):
+    try:
+        sample = health(ad)
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
+        sample = {'state': 'unavailable'}
+    schedule.write_sample(SAMPLE, sample)
 
 
 def execute(ad, *, test=False):
@@ -121,8 +194,17 @@ def execute(ad, *, test=False):
         if test:
             deliver(ad, config, target, ['test'])
             print('Backup alert test accepted by the receiver.')
-        elif notify(ad, config, target):
-            print('Backup alert accepted by the receiver.')
+        else:
+            result = 'error'
+            try:
+                result = 'accepted' if notify(ad, config, target) else 'idle'
+            except DeliveryFailed:
+                result = 'failed'
+                raise
+            finally:
+                record(ad, config, result)
+            if result == 'accepted':
+                print('Backup alert accepted by the receiver.')
         return 0
     except Exception:
         # URL paths, exception text and remote status lines can all carry credentials.

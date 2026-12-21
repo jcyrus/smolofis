@@ -179,6 +179,7 @@ See [prototype protocol](identity-prototype.md).
 
 ## M6 — Appliance lifecycle
 
+- [x] [PR #49](https://github.com/jcyrus/smolofis/pull/49) merged as `ba113e5`. [Installed HTTPS alert checks](https://github.com/jcyrus/smolofis/actions/runs/50012995746) verified TLS, retry after rejection, duplicate suppression, redaction and receipt persistence across update and rollback.
 - [x] [PR #48](https://github.com/jcyrus/smolofis/pull/48) merged as `0b8227b`. Both [installed guests](https://github.com/jcyrus/smolofis/actions/runs/49970407061) detected overdue recovery points in the private console and preserved the last verified point after transfer failure.
 - [x] [PR #47](https://github.com/jcyrus/smolofis/pull/47) merged as `cd0d91c`. [Installed backup tests](https://github.com/jcyrus/smolofis/actions/runs/49815511294) verified scheduled transfers with SMB online, failure reporting, retention and private report persistence through update and rollback.
 - [x] [PR #46](https://github.com/jcyrus/smolofis/pull/46) merged as `cc11cc8`. [Installed recovery tests](https://github.com/jcyrus/smolofis/actions/runs/49780878959) verified encrypted SFTP retrieval and complete recovery after both hosts lost access to their original snapshots.

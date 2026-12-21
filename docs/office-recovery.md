@@ -379,9 +379,35 @@ local receipt suppresses repeat alerts across reboots. Each new failed
 job can alert again. Rejected or timed-out deliveries retry on the next
 check while the condition persists. A lost reply or receipt can lead to
 a duplicate. A failure that clears between checks can go unreported.
-Monitor the timer and journal separately for delivery failures. An offline
-appliance cannot send notifications.
+An offline appliance cannot send notifications.
 
 To stop notifications, stop `smolofis-backup-alert.timer`, let any active
 delivery finish and move the alert configuration out of `/etc/smolofis`.
 This leaves the backup schedule and local status checks intact.
+
+### Check alert delivery
+
+Sign in and check **Backup alerts** on **Office overview** or expand its
+row under **Service health**. This check tracks scheduled HTTPS requests
+separately from backup success. An overdue recovery point can have an
+accepted alert. A receiver can also be unavailable while backups succeed.
+
+| Status | Meaning and next step |
+| --- | --- |
+| Accepted | The receiver acknowledged the last scheduled request with HTTP 2xx. Check the receiver for downstream delivery. |
+| Delivery failed | The last attempt was unconfirmed. Check connectivity, certificate trust and receiver settings. A persistent condition retries on the next check. |
+| Last send failed | The condition cleared before another delivery. Check the receiver with the test command. |
+| No alerts sent | Checks are running and there has been no scheduled send for this configuration. |
+| Awaiting check | The active timer has yet to report a check for this configuration. |
+| Timer stopped or Check overdue | Inspect the notification timer and service. The console flags a check older than 12 minutes. |
+| Check failed or Unavailable | Inspect the local journal, configuration, backup report and health sampler. The console rejects samples older than 90 seconds. |
+| Not configured or No schedule | The receiver configuration or the backup schedule is absent. |
+
+The console refreshes from the local sampler about every 30 seconds.
+Quiet checks preserve delivery times. Manual `test-alert` requests leave
+scheduled history unchanged. The service saves the latest check, attempt
+and acceptance in the root-only file
+`/var/lib/smolofis/office-vault-alerts/status.json`. A change to the
+receiver configuration starts a separate history. The console receives
+only status codes, timer activity and times. Receiver URLs, credentials,
+aliases, fingerprints and response bodies stay out of console diagnostics.

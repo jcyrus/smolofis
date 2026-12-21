@@ -198,13 +198,17 @@ def publish_health(ad):
         sample = health(ad)
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
         sample = {'state': 'unavailable'}
-    with tempfile.NamedTemporaryFile(mode='w', dir=SAMPLE.parent, delete=False) as stream:
+    write_sample(SAMPLE, sample)
+
+
+def write_sample(destination, sample):
+    with tempfile.NamedTemporaryFile(mode='w', dir=destination.parent, delete=False) as stream:
         path = Path(stream.name)
         try:
             json.dump(sample, stream)
             stream.flush()
             os.fchmod(stream.fileno(), 0o640)
-            os.replace(path, SAMPLE)
+            os.replace(path, destination)
         finally:
             path.unlink(missing_ok=True)
 

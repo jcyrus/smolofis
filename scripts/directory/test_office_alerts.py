@@ -57,6 +57,72 @@ class AlertTests(unittest.TestCase):
     def sent(self):
         return json.loads(self.client.request.call_args.kwargs['body'])
 
+    def sample(self, active=True):
+        path = self.directory.parent / 'alerts'
+        timer = SimpleNamespace(stdout=b'active\n' if active else b'inactive\n')
+        with patch.object(alerts, 'SAMPLE', path), patch.object(alerts.subprocess, 'run', return_value=timer):
+            alerts.publish_health(self.ad)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+        return json.loads(path.read_text())
+
+    def test_delivery_history_and_health_are_distinct_from_receipts(self):
+        self.saved()
+        self.assertEqual(self.sample()['state'], 'waiting')
+        self.assertEqual(alerts.execute(self.ad, test=True), 0)
+        self.assertEqual(self.sample()['state'], 'waiting')
+        self.assertEqual(alerts.execute(self.ad), 0)
+        self.assertEqual(self.sample(), dict(state='accepted', checked=NOW, timer=True, attempt=NOW, accepted=NOW))
+        receipt = self.receipt.read_bytes()
+        self.clock.return_value += 300
+        self.assertEqual(alerts.execute(self.ad), 0)
+        self.assertEqual(self.sample()['attempt'], NOW)
+        self.assertEqual(self.sample()['checked'], NOW + 300)
+        self.saved('failed')
+        self.response.status = 503
+        self.assertEqual(alerts.execute(self.ad), 1)
+        self.assertEqual(self.receipt.read_bytes(), receipt)
+        self.assertEqual(self.sample(False), dict(state='failed', checked=NOW + 300, timer=False,
+                                                  attempt=NOW + 300, accepted=NOW))
+        self.response.status = 204
+        self.clock.return_value += 300
+        self.assertEqual(alerts.execute(self.ad), 0)
+        self.assertEqual(self.sample()['accepted'], NOW + 600)
+        self.assertEqual(self.sample()['state'], 'accepted')
+        self.assertEqual((self.directory / 'status.json').stat().st_mode & 0o777, 0o600)
+        alerts.SETTINGS.write_text(json.dumps(dict(CONFIG, url='https://other.invalid')))
+        self.assertEqual(self.sample(), dict(state='waiting', timer=True, checked=None, attempt=None, accepted=None))
+
+    def test_quiet_checks_never_turn_failure_into_acceptance(self):
+        self.saved()
+        self.response.status = 503
+        self.assertEqual(alerts.execute(self.ad), 1)
+        self.saved(stamp='20261216T010000Z')
+        self.assertEqual(alerts.execute(self.ad), 0)
+        self.assertEqual(self.sample()['state'], 'idle_failed')
+        self.assertIsNone(self.sample()['accepted'])
+        self.report.write_text('damaged')
+        self.assertEqual(alerts.execute(self.ad), 1)
+        self.assertEqual(self.sample()['state'], 'error')
+        self.client.request.assert_called_once()
+
+    def test_delivery_sample_rejects_invalid_history_and_excludes_all_private_fields(self):
+        self.saved()
+        self.assertEqual(alerts.execute(self.ad), 0)
+        path = self.directory / 'status.json'
+        original = json.loads(path.read_text())
+        for change in (dict(state='private-token'), dict(attempt='private-token'), dict(accepted=True)):
+            path.write_text(json.dumps(dict(original, **change)))
+            self.assertEqual(self.sample(), {'state': 'unavailable'})
+        path.write_text('damaged')
+        self.assertEqual(self.sample(), {'state': 'unavailable'})
+        self.assertEqual(alerts.execute(self.ad), 0)
+        self.assertEqual(self.sample()['state'], 'idle')
+        self.client.request.assert_called_once()
+        schedule.POLICY.unlink()
+        self.assertEqual(self.sample(), {'state': 'unscheduled'})
+        alerts.SETTINGS.unlink()
+        self.assertEqual(self.sample(), {'state': 'disabled'})
+
     def test_no_delivery_until_first_deadline_then_only_once(self):
         self.clock.return_value = NOW + 86400
         self.assertEqual(alerts.execute(self.ad), 0)
