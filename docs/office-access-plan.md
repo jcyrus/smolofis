@@ -133,12 +133,14 @@ This makes the console useful now. It does not remove the second password.
 
 ### 2b. Decide the single identity model
 
-**Decision needed (D1).** Record the outcome as an ADR in the brain and link it
-here.
+**Decided 2026-12-21 (D1): option A, personal directory accounts.** Recorded
+as ADR 037 in the founder's decision log. The shared `office` login does not
+continue after cutover, and the standalone container stays stopped as the
+rollback path until the migration is accepted.
 
 | Option | What it means | Cost |
 |---|---|---|
-| **A. Directory-backed file service (recommended)** | Replace the standalone container with a Samba domain-member container on the same address (`192.168.1.17`), joined to the appliance directory. People and groups in the console control file access. One password for SMB, Gitea and the console. | Account migration and one maintenance window. Uses the member backend in `src-dashboard/src/shares.rs` and `scripts/shares/member.py`, which M0–M4 already validated on Windows and macOS. |
+| **A. Directory-backed file service (chosen)** | Replace the standalone container with a Samba domain-member container on the same address (`192.168.1.17`), joined to the appliance directory. People and groups in the console control file access. One password for SMB, Gitea and the console. | Account migration and one maintenance window. Uses the member backend in `src-dashboard/src/shares.rs` and `scripts/shares/member.py`, which M0–M4 already validated on Windows and macOS. |
 | B. Standalone only | Keep the standalone password database as the source of truth and teach the console to authenticate against it. | Drops Gitea directory login, offboarding and the M0–M6 identity work. Two code paths stay. |
 
 The appliance's Office share has a single shared account (`office`), so
@@ -147,7 +149,7 @@ migration means issuing personal accounts rather than mapping existing ones.
 Option A matches the validated topology. Standalone mode is the exception that
 only this appliance uses.
 
-### 2c. Migrate to the directory-backed file service (if D1 = A)
+### 2c. Migrate to the directory-backed file service
 
 - [ ] Package the member as a container on the appliance: host network, bound
       to `192.168.1.17:445` only, `/var/lib/smolofis/standalone-smb/office`
@@ -377,6 +379,6 @@ appliance.
 
 | ID | Question | Recommendation |
 |---|---|---|
-| D1 | One identity: directory-backed file service or standalone only | Directory-backed (option A) |
+| D1 | One identity: directory-backed file service or standalone only | **Decided 2026-12-21:** directory-backed (option A) |
 | D2 | Where catalog apps run | Coolify API |
 | D3 | How apps are addressed on the LAN | Directory DNS names with a per-app port fallback |
