@@ -18,8 +18,9 @@ group access on new files, and serving again after a stop without a new join.
 
 Not yet proven:
 
-- running on an installed appliance in the BIOS and UEFI install tests, across
-  a reboot and a signed A/B update;
+- running on an installed appliance across a reboot, a signed A/B update and
+  a rollback. The [install test stage](#install-test) covers this; it is not
+  yet accepted until it passes on BIOS and UEFI;
 - native Windows and macOS clients against this service (M4 proved them
   against a member on a separate machine);
 - the migration from the standalone server (`office-migrate apply` does not
@@ -110,3 +111,21 @@ Samba AD directory with three people and three groups, then runs
 shares the Docker socket. Lab state lives under `/var/lib/smolofis-office-lab`
 on the Docker host, inside the OrbStack VM on macOS, because folders shared
 from macOS do not support POSIX ACLs.
+
+## Install test
+
+`scripts/install-test-iso.sh` runs `scripts/dev/office-files-ci.sh` inside the
+installed appliance:
+
+- `setup`, before the signed update: starts a disposable directory container
+  that stands in for the appliance directory, using the appliance's own
+  directory plan and bootstrap administrator secret. The test keeps
+  `smolofis-directory.service` disabled. It then writes `office-files.json`,
+  runs `smolofis-admin office-files join`, enables the shipped unit and checks
+  access.
+- `verify`, after the updated slot boots and again after the rollback: the
+  unit started on its own, the member kept the same machine account in the
+  directory, `office-files status` is healthy, and access is unchanged.
+
+The stand-in directory image (`scripts/shares/OfficeLabDirectory.Dockerfile`)
+is built on the test host and never ships.

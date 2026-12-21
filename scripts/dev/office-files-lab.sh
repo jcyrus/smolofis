@@ -61,12 +61,8 @@ down
 log "building images"
 docker build -q -t "${MEMBER_IMAGE}" -f "${REPO_ROOT}/scripts/shares/OfficeFiles.Dockerfile" \
     "${REPO_ROOT}/scripts/shares" >/dev/null
-docker build -q -t "${DC_IMAGE}" - >/dev/null <<'EOF'
-FROM debian:trixie-slim
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        samba samba-ad-dc samba-ad-provision krb5-user winbind smbclient \
-    && rm -rf /var/lib/apt/lists/* && rm -f /etc/samba/smb.conf
-EOF
+docker build -q -t "${DC_IMAGE}" -f "${REPO_ROOT}/scripts/shares/OfficeLabDirectory.Dockerfile" \
+    "${REPO_ROOT}/scripts/shares" >/dev/null
 docker build -q -t "${CTL_IMAGE}" - >/dev/null <<'EOF'
 FROM docker:cli
 RUN apk add --no-cache python3
@@ -74,15 +70,22 @@ EOF
 
 docker network create --subnet "${SUBNET}" "${NET}" >/dev/null
 
+log "writing appliance-style configuration under ${LAB}"
+docker run --rm -i -v /var/lib:/host-lib debian:trixie-slim sh -ec '
+    root=/host-lib/smolofis-office-lab
+    mkdir -p "$root/etc" "$root/data/directory" "$root/data/standalone-smb/office" "$root/data/standalone-smb/public"
+    cat > "$root/data/directory/bootstrap-admin.secret"
+    chmod 0600 "$root/data/directory/bootstrap-admin.secret"
+    echo "public notice" > "$root/data/standalone-smb/public/notice.txt"
+' <<<"${ADMIN_PASS}"
+
 log "provisioning a disposable directory (${REALM})"
 # Provisioning writes security.NTACL extended attributes, which need CAP_SYS_ADMIN.
 docker run -d --name smolofis-office-lab-dc --hostname smolofis-dc --cap-add SYS_ADMIN \
-    --network "${NET}" --ip "${DC_IP}" "${DC_IMAGE}" sh -ec "
-        samba-tool domain provision --realm=${REALM} --domain=${SHORT} --server-role=dc \
-            --dns-backend=SAMBA_INTERNAL --host-ip=${DC_IP} --adminpass='${ADMIN_PASS}' \
-            --option='dns forwarder = 127.0.0.1' >/dev/null
-        cp /var/lib/samba/private/krb5.conf /etc/krb5.conf
-        exec samba --foreground --no-process-group" >/dev/null
+    --network "${NET}" --ip "${DC_IP}" \
+    -e LAB_REALM="${REALM}" -e LAB_DOMAIN="${SHORT}" -e LAB_HOST_IP="${DC_IP}" \
+    -v "${LAB}/data/directory/bootstrap-admin.secret:/run/admin.secret:ro" \
+    "${DC_IMAGE}" >/dev/null
 for _ in $(seq 1 90); do
     docker exec smolofis-office-lab-dc samba-tool user list >/dev/null 2>&1 && break
     sleep 2
@@ -104,14 +107,6 @@ dc samba-tool group addmembers "Public Editors" alice
 dc samba-tool group addmembers "Office Viewers" rita
 pass "directory has alice (editor), rita (viewer) and oscar (no access)"
 
-log "writing appliance-style configuration under ${LAB}"
-docker run --rm -i -v /var/lib:/host-lib debian:trixie-slim sh -ec '
-    root=/host-lib/smolofis-office-lab
-    mkdir -p "$root/etc" "$root/data/directory" "$root/data/standalone-smb/office" "$root/data/standalone-smb/public"
-    cat > "$root/data/directory/bootstrap-admin.secret"
-    chmod 0600 "$root/data/directory/bootstrap-admin.secret"
-    echo "public notice" > "$root/data/standalone-smb/public/notice.txt"
-' <<<"${ADMIN_PASS}"
 docker run --rm -i -v /var/lib:/host-lib debian:trixie-slim sh -ec \
     'cat > /host-lib/smolofis-office-lab/etc/directory-plan.json' <<EOF
 {"version":1,"dns_domain":"${DOMAIN}","short_domain":"${SHORT}","hostname":"smolofis-dc","address":"${DC_IP}","forwarder":null,"bind_loopback":false}

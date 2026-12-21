@@ -1097,6 +1097,15 @@ guest "$FINAL_PASSWORD" "sudo install -o root -g root -m 0600 /dev/null /etc/smo
 guest "$FINAL_PASSWORD" "sudo install -o root -g root -m 0600 /dev/null /etc/smolofis/directory-writes" \
   || die "could not write the directory-writes marker"
 
+# Office file service: join with the shipped image and unit, then prove below
+# that it serves again after the signed update and the rollback, without a new
+# join. The stand-in directory image is built on the test host and never ships.
+office_dc_image=$(docker build -q --platform linux/amd64 -f "$repo_dir/scripts/shares/OfficeLabDirectory.Dockerfile" "$repo_dir/scripts/shares")
+docker save "$office_dc_image" | gzip -1 | guest "$FINAL_PASSWORD" "docker load >/dev/null && docker tag '$office_dc_image' smolofis-office-lab-dc:ci"
+guest "$FINAL_PASSWORD" "sudo bash -s setup" < "$repo_dir/scripts/dev/office-files-ci.sh" \
+  || { diagnose_guest; die "office file service setup failed"; }
+log "PASS  office file service joins the directory and serves group-based access"
+
 BUNDLE="${WORK}/bundle"
 mkdir -p "$BUNDLE"
 ssh-keygen -q -t ed25519 -N '' -C test -f "${WORK}/test-key"
@@ -1268,6 +1277,9 @@ guest "$FINAL_PASSWORD" "sudo /usr/bin/python3 -I '$people_work/check.py' recove
 assert_administration_disabled
 assert_setup_check_blocked
 assert_directory_state_preserved
+guest "$FINAL_PASSWORD" "sudo bash -s verify" < "$repo_dir/scripts/dev/office-files-ci.sh" \
+  || { diagnose_guest; die "office file service did not survive the signed update"; }
+log "PASS  office file service serves again after a signed update and reboot, without a new join"
 
 
 guest "$FINAL_PASSWORD" "$APPLY" >/dev/null || die "second smolofis-update apply failed"
@@ -1293,6 +1305,9 @@ guest "$FINAL_PASSWORD" "sudo /usr/bin/python3 -I '$people_work/check.py' verify
 assert_administration_disabled
 assert_setup_check_blocked
 assert_directory_state_preserved
+guest "$FINAL_PASSWORD" "sudo bash -s verify" < "$repo_dir/scripts/dev/office-files-ci.sh" \
+  || { diagnose_guest; die "office file service did not survive the rollback"; }
+log "PASS  office file service serves again after a rollback"
 
 
 support_rc=0
