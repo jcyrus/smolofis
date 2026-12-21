@@ -106,18 +106,23 @@ detail is available over SSH or a tunnel.
 
 ### 2a. Connect Shared Folders on the existing appliance (operations only)
 
-Standalone Office support shipped in `9fa1171` (2026-12-10). The appliance
-runs `0.1.0-dev.124`, which has neither the standalone backend in
-`smolofis-panel` nor `/usr/local/lib/smolofis/standalone.py`. Update it first:
-`sudo smolofis-update apply --channel nightly` (latest checked on 2026-12-21:
-`0.1.0-dev.154`). The journal at `/var/lib/smolofis/operations` and the worker's
-`journal.conf` are already in place.
+Standalone Office support shipped in `9fa1171` (2026-12-10), after the
+appliance's `0.1.0-dev.124`.
 
-- [ ] Follow [Standalone Office permissions](admin-production-setup.md#standalone-office-permissions):
+- [x] Update the appliance with `sudo smolofis-update apply --channel nightly`.
+      On 2026-12-21 it backed up (`20261221T055716Z`), booted `0.1.0-dev.154`
+      on `system-b`, reached ready in about 80 seconds and promoted the slot.
+      The hand-installed GitHub Actions runner survived.
+
+- [x] Follow [Standalone Office permissions](admin-production-setup.md#standalone-office-permissions):
       install `config/systemd/smolofis-admin-worker.service.d/office-permissions.conf`
       and `config/systemd/smolofis-console-preview.service.d/office-permissions.conf`
       under `/etc/systemd/system/<unit>.d/`, enable the journal, run
       `systemctl daemon-reload`, and restart both units.
+      Done on 2026-12-21; the journal was already initialized. The HTTPS unit
+      is bound to the console backend and stops with it, so check it after
+      the restart and start it again if needed. The helper's inventory
+      returned the Office share with a single shared account, `office`.
 - [ ] Confirm that `/console/shares` lists `office` and `public` with their
       accounts, and that a write-access change is visible from a Windows or
       macOS client after it reconnects.
@@ -135,6 +140,9 @@ here.
 |---|---|---|
 | **A. Directory-backed file service (recommended)** | Replace the standalone container with a Samba domain-member container on the same address (`192.168.1.17`), joined to the appliance directory. People and groups in the console control file access. One password for SMB, Gitea and the console. | Account migration and one maintenance window. Uses the member backend in `src-dashboard/src/shares.rs` and `scripts/shares/member.py`, which M0–M4 already validated on Windows and macOS. |
 | B. Standalone only | Keep the standalone password database as the source of truth and teach the console to authenticate against it. | Drops Gitea directory login, offboarding and the M0–M6 identity work. Two code paths stay. |
+
+The appliance's Office share has a single shared account (`office`), so
+migration means issuing personal accounts rather than mapping existing ones.
 
 Option A matches the validated topology. Standalone mode is the exception that
 only this appliance uses.
