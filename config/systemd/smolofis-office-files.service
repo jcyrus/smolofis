@@ -1,0 +1,25 @@
+# Office file service: a Samba domain member joined to the appliance directory.
+# Shipped disabled. Configure /etc/smolofis/office-files.json, run
+# `sudo smolofis-admin office-files join`, then enable this unit.
+# See docs/office-files.md.
+[Unit]
+Description=SmolOfis office file service (directory member)
+Requires=docker.service
+After=docker.service smolofis-directory.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=/var/lib/smolofis /etc/smolofis
+ConditionPathExists=/etc/smolofis/office-files.json
+
+[Service]
+Type=simple
+# A container left behind by a crash would block the fixed name.
+ExecStartPre=-/usr/bin/docker rm -f smolofis-office-files
+ExecStart=/usr/bin/python3 -I /usr/local/lib/smolofis/office_files.py run
+ExecStop=/usr/bin/docker stop --time 20 smolofis-office-files
+ExecStopPost=-/usr/bin/docker rm -f smolofis-office-files
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=120s
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,112 @@
+# Office file service (directory member)
+
+The office file service shares folders with SMB using each person's directory
+account. It is a Samba domain member that runs in a container on the appliance
+and joins the appliance's own directory. Access to each share comes from
+directory groups, so one password covers files, Gitea and the console.
+
+It replaces the standalone file server, which has its own password database.
+The image ships with the appliance, and the service ships **disabled**. Moving
+an existing office onto it is a separate, planned migration.
+
+## Status
+
+Proven in the [local lab](#local-lab) against a real Samba AD directory:
+joining, group-based read and write, denial for people outside the groups,
+per-share client restrictions, required encryption, guest reads, inherited
+group access on new files, and serving again after a stop without a new join.
+
+Not yet proven:
+
+- running on an installed appliance in the BIOS and UEFI install tests, across
+  a reboot and a signed A/B update;
+- native Windows and macOS clients against this service (M4 proved them
+  against a member on a separate machine);
+- the migration from the standalone server (`office-migrate apply` does not
+  exist yet).
+
+## Configuration
+
+`/etc/smolofis/office-files.json`, owned by root:
+
+```json
+{
+  "version": 1,
+  "address": "192.168.1.17",
+  "netbios_name": "SMOLOFIS-FILES",
+  "allowed_networks": ["192.168.1.0/24", "192.168.2.0/24"],
+  "shares": [
+    {
+      "name": "Office",
+      "path": "/var/lib/smolofis/standalone-smb/office",
+      "read_group": "Office Viewers",
+      "write_group": "Office Editors",
+      "encrypt": true,
+      "hosts": ["192.168.2.59", "192.168.1.7"]
+    },
+    {
+      "name": "Public",
+      "path": "/var/lib/smolofis/standalone-smb/public",
+      "read_group": null,
+      "write_group": "Public Editors",
+      "guest_read": true,
+      "encrypt": false
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `address` | The LAN IPv4 address the service listens on, besides loopback. It must not be the directory's address. |
+| `netbios_name` | The member's computer name in the directory. Up to 15 characters: `A-Z`, `0-9`, `-`. |
+| `allowed_networks` | Networks that may connect at all. Omit to allow any network. |
+| `shares[].path` | A folder under `/var/lib/smolofis`. |
+| `read_group`, `write_group` | Directory groups. Members of either can read; only `write_group` can write. |
+| `guest_read` | Anyone may read without signing in. |
+| `encrypt` | Require SMB encryption (default `true`). Clients older than SMB 3 are refused. |
+| `hosts` | Only these client addresses may use the share. |
+
+The directory domain, host and address come from
+`/etc/smolofis/directory-plan.json`. `render` writes `smb.conf`, the share
+ACL list, resolver, Kerberos and hosts files to `/etc/smolofis/office-files/`.
+Samba's state, including the machine account secret, is kept in
+`/var/lib/smolofis/office-files/` on the data partition.
+
+On start, the service grants each share's groups access on the share folder,
+with inherited defaults for new files and folders. It does not change existing
+files; the migration does that once.
+
+## Commands
+
+```bash
+sudo smolofis-admin office-migrate plan      # read-only: propose a configuration from the standalone server
+sudo smolofis-admin office-files render      # validate office-files.json and write the member configuration
+sudo smolofis-admin office-files join        # join the directory once, with the directory administrator secret
+sudo smolofis-admin office-files status      # configuration, image, join, container and trust state as JSON
+sudo systemctl enable --now smolofis-office-files.service
+```
+
+`office-migrate plan` reads the standalone `smb.conf` and its account names
+(not passwords). It prints the current shares, the accounts that use them, a
+proposed `office-files.json`, the directory groups to create, and a warning for
+each share that people reach through a shared login.
+
+The standalone server and the office file service cannot both listen on the
+same address. Stop the standalone container before starting the service on
+its address.
+
+## Local lab
+
+```bash
+scripts/dev/office-files-lab.sh        # build, run every check, clean up
+scripts/dev/office-files-lab.sh keep   # leave the lab running
+scripts/dev/office-files-lab.sh down   # remove a kept lab
+```
+
+The lab needs Docker; on macOS, use OrbStack. It provisions a disposable
+Samba AD directory with three people and three groups, then runs
+`scripts/shares/office_files.py` unchanged inside a controller container that
+shares the Docker socket. Lab state lives under `/var/lib/smolofis-office-lab`
+on the Docker host, inside the OrbStack VM on macOS, because folders shared
+from macOS do not support POSIX ACLs.

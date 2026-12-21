@@ -16,6 +16,8 @@
 #   sudo smolofis-admin web-ca init|issue|renew|status      # the device web CA for LAN HTTPS
 #   sudo smolofis-admin console-audit-init|console-audit-archive
 #   sudo smolofis-admin directory-prepare|directory-status
+#   sudo smolofis-admin office-files status|render|join
+#   sudo smolofis-admin office-migrate plan
 
 set -euo pipefail
 
@@ -225,6 +227,18 @@ case "${1:-}" in
         [[ $# -eq 1 ]] || die "this command takes no additional arguments"
         exec /usr/bin/python3 -I /usr/local/lib/smolofis/directory-bootstrap.py "${1#directory-}"
         ;;
+    office-files)
+        [[ $# -eq 2 ]] || die "usage: smolofis-admin office-files {status|render|join}"
+        case "$2" in
+            status|render|join) ;;
+            *) die "usage: smolofis-admin office-files {status|render|join}" ;;
+        esac
+        exec /usr/bin/python3 -I /usr/local/lib/smolofis/office_files.py "$2"
+        ;;
+    office-migrate)
+        [[ $# -eq 2 && "$2" == plan ]] || die "usage: smolofis-admin office-migrate plan"
+        exec /usr/bin/python3 -I /usr/local/lib/smolofis/office_files.py migrate-plan
+        ;;
     console-setup-check)
         [[ $# -eq 1 ]] || die "this command takes no additional arguments"
         exec /usr/local/bin/smolofis-panel --console-setup-check
@@ -343,6 +357,7 @@ case "${1:-}" in
         echo "       smolofis-admin console-job-offboarding-run <operation-id> <smb|gitea> [retry-id]" >&2
         echo "       smolofis-admin console-job-offboarding-sign-out <operation-id> --confirm-office-sign-out [retry-id]" >&2
         echo "       smolofis-admin shared-folders-member {inventory|create|set-access|unshare|backup|backups|restore}" >&2
+        echo "       smolofis-admin office-files {status|render|join}|office-migrate plan" >&2
         exit 2
         ;;
 esac
