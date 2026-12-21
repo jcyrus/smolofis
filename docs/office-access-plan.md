@@ -106,6 +106,13 @@ detail is available over SSH or a tunnel.
 
 ### 2a. Connect Shared Folders on the existing appliance (operations only)
 
+Standalone Office support shipped in `9fa1171` (2026-12-10). The appliance
+runs `0.1.0-dev.124`, which has neither the standalone backend in
+`smolofis-panel` nor `/usr/local/lib/smolofis/standalone.py`. Update it first:
+`sudo smolofis-update apply --channel nightly` (latest checked on 2026-12-21:
+`0.1.0-dev.154`). The journal at `/var/lib/smolofis/operations` and the worker's
+`journal.conf` are already in place.
+
 - [ ] Follow [Standalone Office permissions](admin-production-setup.md#standalone-office-permissions):
       install `config/systemd/smolofis-admin-worker.service.d/office-permissions.conf`
       and `config/systemd/smolofis-console-preview.service.d/office-permissions.conf`
@@ -114,7 +121,8 @@ detail is available over SSH or a tunnel.
 - [ ] Confirm that `/console/shares` lists `office` and `public` with their
       accounts, and that a write-access change is visible from a Windows or
       macOS client after it reconnects.
-- [ ] Remove `/etc/smolofis/directory-tls/._ca.pem` and `._cert.pem`.
+- [x] Remove `/etc/smolofis/directory-tls/._ca.pem` and `._cert.pem` (macOS
+      AppleDouble metadata; removed 2026-12-21).
 
 This makes the console useful now. It does not remove the second password.
 
