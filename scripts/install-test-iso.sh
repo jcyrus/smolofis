@@ -423,8 +423,13 @@ if [[ -z "$BASE_ISO" ]]; then
   log "PASS  the LAN landing page hides the Tailscale address"
 fi
 
-curl -fsS --max-time 10 -H "Host: unclaimed.example.com" "http://127.0.0.1:${PROXY_PORT}/healthz" | grep -qx ok \
-  || die "Traefik did not route an unclaimed host to the panel"
+# Traefik can reset a connection while it reloads routes, as it may just after
+# the Tailscale address appears, so allow the same window as the app check.
+deadline=$(( SECONDS + 30 ))
+until curl -fsS --max-time 10 -H "Host: unclaimed.example.com" "http://127.0.0.1:${PROXY_PORT}/healthz" | grep -qx ok; do
+  (( SECONDS < deadline )) || die "Traefik did not route an unclaimed host to the panel"
+  sleep 2
+done
 log "PASS  Traefik routes port 80 to the panel"
 
 guest "$FINAL_PASSWORD" 'docker run -d --name whoami --network coolify -l traefik.enable=true -l traefik.http.routers.whoami.entrypoints=http -l "traefik.http.routers.whoami.rule=Host(\`whoami.test\`)" traefik/whoami:v1.10' >/dev/null \
