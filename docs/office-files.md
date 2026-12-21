@@ -19,8 +19,8 @@ group access on new files, and serving again after a stop without a new join.
 Not yet proven:
 
 - running on an installed appliance across a reboot, a signed A/B update and
-  a rollback. The [install test stage](#install-test) covers this; it is not
-  yet accepted until it passes on BIOS and UEFI;
+  a rollback. The [install test stage](#install-test) covers this and passed
+  on BIOS and UEFI in CI run 50747416398;
 - native Windows and macOS clients against this service (M4 proved them
   against a member on a separate machine);
 - the migration from the standalone server (`office-migrate apply` does not
