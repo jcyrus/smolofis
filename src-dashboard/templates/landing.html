@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>SmolOfis</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%2305080a'/%3E%3Cpath d='M3 5h10M3 8h7M3 11h4' stroke='%234df59c' stroke-width='1.5'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/assets/app.css">
+<style>
+  :root { color-scheme: dark; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    box-sizing: border-box;
+    background: #05080a;
+    color: #d7e3dc;
+    font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  }
+  main {
+    width: 100%;
+    max-width: 30rem;
+    border: 1px solid rgba(125, 245, 175, 0.14);
+    background: #0b1114;
+    padding: 32px;
+    box-sizing: border-box;
+  }
+  h1 {
+    margin: 0 0 4px;
+    font-family: 'Chakra Petch', system-ui, sans-serif;
+    font-weight: 700;
+    font-size: 1.75rem;
+    letter-spacing: 0.04em;
+    color: #f2f7f4;
+  }
+  .lede { margin: 0 0 24px; color: #93a69b; font-size: 0.9rem; }
+  .state {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+    border: 1px solid rgba(125, 245, 175, 0.10);
+    font-size: 0.95rem;
+  }
+  .dot { width: 9px; height: 9px; flex: none; border-radius: 50%; background: #ffb454; }
+  .state[data-phase="ready"] .dot,
+  .state[data-phase="live"] .dot { background: #4df59c; }
+  .state[data-phase="degraded"] .dot { background: #ff5f56; }
+  h2 {
+    margin: 28px 0 10px;
+    font-family: 'Chakra Petch', system-ui, sans-serif;
+    font-weight: 600;
+    font-size: 0.8rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: #93a69b;
+  }
+  .apps { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .apps a {
+    display: block;
+    padding: 12px 14px;
+    border: 1px solid rgba(125, 245, 175, 0.18);
+    color: #4df59c;
+    text-decoration: none;
+    font-weight: 500;
+  }
+  .apps a:hover, .apps a:focus-visible { background: rgba(77, 245, 156, 0.08); outline: none; }
+  .apps span { display: block; color: #93a69b; font-size: 0.8rem; font-weight: 400; margin-top: 2px; }
+  .note { margin: 28px 0 0; color: #93a69b; font-size: 0.8rem; line-height: 1.6; }
+  @media (max-width: 420px) { main { padding: 22px; } .apps { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>SmolOfis</h1>
+  <p class="lede">Your office server.</p>
+
+  <div class="state" id="state" data-phase="{{ phase }}" role="status" aria-live="polite">
+    <span class="dot" aria-hidden="true"></span>
+    <span id="state-label">{{ phase_label }}</span>
+  </div>
+
+  <h2>Apps</h2>
+  <div class="apps">
+    <a data-port="{{ gitea_port }}" href="#">Gitea<span>Code and projects</span></a>
+    <a data-port="{{ coolify_port }}" href="#">Coolify<span>Deployments</span></a>
+  </div>
+
+  <p class="note">Administrators manage this server from the SmolOfis console.
+    System details are not shown on this page.</p>
+</main>
+<script>
+(function () {
+  "use strict";
+  var LABELS = {
+    initializing: "Starting up",
+    ready: "Running normally",
+    degraded: "Needs attention",
+    live: "Running from USB"
+  };
+  var host = window.location.hostname;
+  if (host.indexOf(":") !== -1) host = "[" + host + "]";
+  document.querySelectorAll("[data-port]").forEach(function (a) {
+    a.href = "http://" + host + ":" + a.dataset.port + "/";
+  });
+  var state = document.getElementById("state");
+  var label = document.getElementById("state-label");
+  function poll() {
+    fetch("/api/status", { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (s) {
+        if (!LABELS[s.phase]) return;
+        state.dataset.phase = s.phase;
+        label.textContent = LABELS[s.phase];
+      })
+      .catch(function () { /* keep the last known state; the next poll retries */ })
+      .finally(function () { setTimeout(poll, 10000); });
+  }
+  setTimeout(poll, 10000);
+})();
+</script>
+</body>
+</html>

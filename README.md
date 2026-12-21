@@ -45,6 +45,7 @@ SmolOfis boots headless but provides full local console and SSH access:
   - Control Panel: `http://smolofis.local` (Traefik on port `80`). Port `8090` serves it directly on the USB image and while the stack starts, then closes to the LAN.
   - App Ingress: Traefik, managed by Coolify, owns ports `80` and `443`. An app needs a domain that resolves to the appliance, such as a real DNS name or `<app>.<ip>.sslip.io`. mDNS cannot resolve subdomains like `app.smolofis.local`.
   - Unclaimed hostnames and direct IP access land on the panel.
+  - On an installed appliance, LAN visitors see a status page with app links. Host telemetry (`/` dashboard and `/api/state`) is shown only on the Live USB image, to signed-in console administrators, and to loopback clients. To view it from your computer, open an SSH tunnel with `ssh -L 8090:127.0.0.1:8090 smolofis@smolofis.local` and browse to `http://127.0.0.1:8090`. Monitors can poll `/api/status` for the boot phase and service health, or `/healthz` for liveness.
   - Gitea Web & API: `http://smolofis.local:3000`
   - Coolify PaaS Console: `http://smolofis.local:8000`
   - Git over SSH: port `2222`

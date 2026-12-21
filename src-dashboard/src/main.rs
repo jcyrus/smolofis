@@ -109,6 +109,7 @@ async fn main() -> anyhow::Result<()> {
     let mut app = Router::new()
         .route("/", get(handlers::dashboard))
         .route("/api/state", get(handlers::api_state))
+        .route("/api/status", get(handlers::api_status))
         .route("/healthz", get(handlers::healthz))
         .route("/assets/app.css", get(handlers::asset_css))
         .route("/assets/fonts/{file}", get(handlers::asset_font))
@@ -165,10 +166,14 @@ async fn main() -> anyhow::Result<()> {
         })?;
     info!("dashboard listening on http://{}", config.bind_addr);
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("http server terminated unexpectedly")?;
+    // The peer address decides who may see host telemetry (handlers::Exposure).
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .context("http server terminated unexpectedly")?;
 
     info!("smolofis-panel shut down cleanly");
     Ok(())
