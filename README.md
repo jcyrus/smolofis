@@ -1,287 +1,236 @@
-# 📦 SmolOfis
+# SmolOfis
 
-> The "smol" infrastructure appliance for agile web teams. No cloud tax. No enterprise bloat. Just pure developer autonomy.
+**A self-hosted office and DevOps appliance for small teams.** Flash one ISO
+onto a spare x86 machine (a mini-PC, a NUC, a retired desktop) and it becomes
+your team's Git server, CI runner and deployment platform. It updates itself
+safely and backs itself up every night.
 
-SmolOfis is a custom, lightweight, headless Linux operating system appliance designed to turn any spare x86 hardware — a NUC, an N100 mini-PC, a retired desktop — into a fully automated, self-hosted DevOps hub for small engineering teams.
+![SmolOfis dashboard: host telemetry and core service status](docs/dashboard.webp)
 
-Instead of fighting complex configuration scripts or heavy enterprise monoliths, SmolOfis flashes as a single ISO, boots instantly, and exposes a high-performance management dashboard built entirely in Rust.
+## What you get
 
-![SmolOfis dashboard — live host telemetry and core service status](docs/dashboard.webp)
+- **Git and CI:** [Gitea](https://about.gitea.com) with a Gitea Actions runner
+  already registered. Workflows use the GitHub Actions syntax.
+- **Deployments:** [Coolify](https://coolify.io) for apps, databases and
+  branch-based builds, behind a Traefik reverse proxy.
+- **A status page on your network:** `http://smolofis.local` shows service
+  health and links to the apps. It shows no host details.
+- **Safe updates:** signed A/B system updates. The new version boots once and
+  only becomes active when the stack reports ready; otherwise the appliance
+  returns to the previous version by itself.
+- **Backups:** nightly archives of Gitea, Coolify, deployed apps' volumes and
+  the device's secrets, with optional copies to another machine.
+- **Remote access:** [Tailscale](https://tailscale.com) built in, with no open
+  router ports.
+- **Office identity and files (preview):** a built-in directory (Samba AD) for
+  staff accounts, a signed-in admin console, and office file shares. See
+  [Office features](#office-features-preview).
 
----
+Under the hood: a minimal Debian 13 ("trixie") image with an immutable system
+partition, a persistent data partition, and a control panel written in Rust
+(`axum`, `askama`).
 
-## 🛠️ The Tech Stack
+## Project status
 
-- **OS Base:** Minimal, headless Debian 13 "trixie" rootfs (debootstrap `minbase`) configured for appliance stability.
-- **Control Plane:** Compiled Rust binary using `axum` (async web engine), `sysinfo` (telemetry), and `askama` (compiled, type-safe HTML templates) with Tailwind CSS.
-- **Git & CI/CD:** Native Gitea integration paired with Gitea Actions for syntax-compatible GitHub pipeline workflows.
-- **Orchestration (PaaS):** Coolify engine for managing automated branch-based builds, databases, and multi-server deployments.
-- **Networking & Discovery:** Built-in Avahi (`smolofis.local` mDNS resolution) with zero-config DHCP via NetworkManager, and native Tailscale integration for secure mesh remote access.
+SmolOfis is alpha software and a personal project, built in the open. Use
+nightly builds on a network you trust, and expect configuration to change
+between versions.
 
----
+**Verified on a physical machine:** installing from USB, booting from disk,
+Gitea, a Gitea Actions job on the bundled runner, Tailscale access, and a
+signed A/B update that kept every container, the runner and the console
+running.
 
-## 🏗️ Architecture & Boot Sequence
+**Verified in CI on every change** (UEFI and legacy BIOS virtual machines): USB
+install and boot, Traefik routing, Coolify's SSH access, runner registration,
+backup and restore, USB upgrades, signed A/B updates and automatic rollback.
 
-When you power on a machine running SmolOfis, it coordinates initialization gracefully via `systemd`:
+**Not verified yet:** a real Coolify deployment, and the office features on
+production hardware.
 
-1. **Kernel Bootstrap:** The stripped-down kernel boots and brings up core networking targets.
-2. **Instant UI Panel:** A specialized systemd service launches the `smolofis-panel` Rust binary on port `8090`. It immediately serves a responsive "System Initializing..." interface.
-3. **Daemon Initialization:** Background systemd workers launch the Docker engine and network discovery layers (`avahi-daemon`).
-4. **App Ecosystem Spin-up:** Docker automatically starts Traefik, then the pre-configured Gitea, Coolify and self-registering Gitea Actions runner.
-5. **Dashboard Transition:** The Rust panel polls the core services locally. Once they pass health checks, the UI shifts smoothly to the operational management cockpit.
+## Requirements
 
----
+- **CPU:** x86-64. An Intel N100-class mini-PC is the target.
+- **Memory:** 4 GiB minimum, 8 GiB recommended.
+- **Storage:** an internal SSD of 32 GiB or more (128 GiB or more for real
+  use). The system takes about 8.5 GiB; the rest holds your data.
+- **Network:** wired Ethernet with DHCP. Wi-Fi is not configured.
+- **Firmware:** UEFI or legacy BIOS, with **Secure Boot off** (the bootloader
+  is not signed). Set **Restore on AC Power Loss** to **Power On** so the
+  appliance comes back after an outage.
 
-## 🔐 Operator Access & Administration
+## Install
 
-SmolOfis boots headless but provides full local console and SSH access:
+1. Download the latest ISO from the
+   [nightly release](https://github.com/jcyrus/smolofis/releases/tag/nightly)
+   and check it against its `.sha256` file.
+2. Flash it to a USB stick (for example with balenaEtcher or `dd`).
+3. Boot the machine from the stick and choose **SmolOfis Appliance**. The live
+   image serves the panel at `http://smolofis.local:8090` and shows
+   `LIVE MODE`; Gitea and Coolify start only after installing.
+4. With a screen attached, the installer opens by itself: choose the disk,
+   confirm, and choose a password. Without a screen, sign in over SSH and run
+   `sudo smolofis-install`.
+5. Reboot and remove the USB stick. The final screen shows the appliance's
+   address.
 
-- **Default User:** `smolofis`
-- **Default Password:** `smolofis` (expired: you must choose a new one at first login, and it persists on an installed disk)
-- **Privileges:** Passwordless `sudo` rights
-- **Gitea & Coolify Logins:** Generated per device and claimed before the LAN can reach them. Read them with `sudo smolofis-admin show`. Open registration is off on both.
-- **SSH Port:** `22` (`ssh smolofis@smolofis.local`)
-- **Port & Ingress Allocation:**
-  - Control Panel: `http://smolofis.local` (Traefik on port `80`). Port `8090` serves it directly on the USB image and while the stack starts, then closes to the LAN.
-  - App Ingress: Traefik, managed by Coolify, owns ports `80` and `443`. An app needs a domain that resolves to the appliance, such as a real DNS name or `<app>.<ip>.sslip.io`. mDNS cannot resolve subdomains like `app.smolofis.local`.
-  - Unclaimed hostnames and direct IP access land on the panel.
-  - On an installed appliance, LAN visitors see a status page with app links. Host telemetry (`/` dashboard and `/api/state`) is shown only on the Live USB image, to signed-in console administrators, and to loopback clients. To view it from your computer, open an SSH tunnel with `ssh -L 8090:127.0.0.1:8090 smolofis@smolofis.local` and browse to `http://127.0.0.1:8090`. Monitors can poll `/api/status` for the boot phase and service health, or `/healthz` for liveness.
-  - Gitea Web & API: `http://smolofis.local:3000`
-  - Coolify PaaS Console: `http://smolofis.local:8000`
-  - Git over SSH: port `2222`
+For automated provisioning:
 
----
-
-## 🖥️ Hardware Requirements
-
-- **CPU:** x86-64. A recent mini-PC such as an Intel N100 is the target.
-- **Memory:** 4 GiB minimum, 8 GiB recommended. The full stack is tested with 6 GiB.
-- **Storage:** 32 GiB minimum on an internal SSD. The system partition takes about 8.5 GiB, and the rest holds your data. 128 GiB or more is sensible for real use.
-- **Network:** wired Ethernet with DHCP. Wi-Fi is not configured. `smolofis.local` only works from the same network, because mDNS does not cross routers. From another subnet, use the IP address shown on the console and reserve it in your router.
-- **Power:** set **Restore on AC Power Loss** to **Power On** in the BIOS, so the appliance returns after an outage. The power button is ignored on purpose, so use `sudo poweroff`.
-- **Firmware:** UEFI or legacy BIOS. **Turn Secure Boot off**, because the bootloader is not signed for it.
-
----
-
-## 💾 Installing SmolOfis to Internal Disk
-
-SmolOfis boots as a live image from USB for trying the panel and running the installer. The Gitea and Coolify stack needs a data partition, so it only starts after installing; on the USB image the panel is at `http://smolofis.local:8090` and shows `LIVE MODE`. To permanently install the appliance onto your hardware's internal NVMe or SATA SSD:
-
-1. Boot your machine from the flashed USB stick and pick **SmolOfis Appliance**.
-2. With a screen attached, the guided installer opens by itself. Choose the disk, confirm, and choose a password. Without a screen, sign in over SSH (`ssh smolofis@smolofis.local`) and run `sudo smolofis-install`.
-3. The installer will automatically format the disk with UEFI and legacy BIOS bootloaders, the immutable system partition, and a persistent data partition for your Gitea repos and Docker volumes.
-4. Reboot and unplug the USB drive. The final screen shows the panel's address.
-
-For non-interactive or automated provisioning:
 ```bash
 sudo smolofis-install --disk /dev/nvme0n1 --yes
 ```
 
----
+## First sign-in
 
-## 🔄 Upgrading
+- **Console and SSH:** user `smolofis`, password `smolofis`. It has expired,
+  so you choose a new one at first sign-in; it persists on the installed disk.
+  The account has passwordless `sudo`.
+- **Gitea and Coolify:** each device generates its own administrator logins and
+  claims both apps before the network can reach them. Registration is closed.
+  Print the logins with:
 
-Over the network:
+  ```bash
+  sudo smolofis-admin show
+  ```
+
+  Change both passwords in the apps after you first sign in.
+
+## Addresses and ports
+
+| What | Address |
+|---|---|
+| Status page | `http://smolofis.local` (port 80) |
+| Gitea (web and API) | `http://smolofis.local:3000` |
+| Git over SSH | port `2222` |
+| Coolify | `http://smolofis.local:8000` |
+| Your apps | ports 80 and 443 through Traefik, on a domain that resolves to the appliance |
+| SSH | `ssh smolofis@smolofis.local` (port 22) |
+
+- `smolofis.local` works only on the same network, because mDNS does not cross
+  routers. From another subnet, use the IP address shown on the console, and
+  reserve it in your router.
+- An app needs a real DNS name or an address such as `<app>.<ip>.sslip.io`.
+  mDNS cannot resolve subdomains like `app.smolofis.local`.
+- The full dashboard with host telemetry is shown only on the live USB image,
+  to signed-in console administrators, and to the appliance itself. To see it
+  from your computer, open an SSH tunnel and browse to `http://127.0.0.1:8090`:
+
+  ```bash
+  ssh -L 8090:127.0.0.1:8090 smolofis@smolofis.local
+  ```
+
+- Monitoring can poll `/api/status` (boot phase and service health) or
+  `/healthz` (liveness).
+
+## Remote access with Tailscale
 
 ```bash
-smolofis-update check                 # compare with the latest release
-sudo smolofis-update apply            # verify, back up, install, reboot
-smolofis-update status                # version, booted slot and active slot
+sudo smolofis-tailscale up
 ```
 
-Add `--channel nightly` to either command to follow `main`. Updates must be signed by the release key, and only newer versions are accepted. The new version goes into the unused system slot and boots once. It becomes active after the stack reports ready; otherwise the appliance returns to the previous slot.
+Approve the node at the printed URL. You can then reach the appliance at its
+Tailscale address from anywhere on your tailnet, including SSH with Tailscale
+SSH. For headless setup, put a pre-authorized key in
+`/etc/smolofis/tailscale.env` (`TAILSCALE_AUTHKEY=tskey-auth-...`) and the
+appliance joins on boot. Tailscale state survives reboots and updates.
 
-Rollback restores the system, not your data. If Gitea or Coolify migrated their databases before the failure, restore the backup that `apply` took: `sudo smolofis-backup restore <name> --yes`.
-
-Without network access, flash the newer ISO to a USB stick, boot from it, and run:
+## Updates
 
 ```bash
-sudo smolofis-install --upgrade --disk /dev/nvme0n1
+smolofis-update check          # compare with the latest release
+sudo smolofis-update apply     # verify, back up, install, reboot
+smolofis-update status         # version, booted slot and active slot
 ```
 
-This replaces the active system and leaves your repositories, deployments, password and SSH keys alone. Remove the USB drive and reboot. A USB upgrade has no automatic rollback, so take a backup first.
+Add `--channel nightly` to follow `main`. Updates must be signed by the release
+key, and only newer versions are accepted.
 
-Stack changes ship with the image, so `/etc/smolofis/docker-compose.yml` is replaced on every boot. Put local changes in `/etc/smolofis/docker-compose.override.yml`.
+A rollback restores the system, not your data. If Gitea or Coolify migrated
+their databases before a failure, restore the backup that `apply` took with
+`sudo smolofis-backup restore <name> --yes`.
 
----
+Offline, boot a newer ISO from USB and run
+`sudo smolofis-install --upgrade --disk /dev/nvme0n1`. This keeps your data,
+password and SSH keys, but has no automatic rollback, so take a backup first.
 
-## 🩺 Troubleshooting
+The system partition is replaced on every update, and changes outside the data
+partition do not survive a reboot. Put local stack changes in
+`/etc/smolofis/docker-compose.override.yml`.
 
-`sudo smolofis-support` writes a bundle of logs and system state to `/var/lib/smolofis`. It leaves out the files that hold secrets, but read it before sharing, because logs can name hosts and users.
+## Backups
 
----
-
-## 💼 Backups
-
-A nightly job archives Gitea, Coolify, deployed apps' Docker volumes and the device's secrets to `/var/lib/smolofis/backups`, keeping the last 7. Gitea and your deployed apps stop for a short time while it runs, around 03:00 in the appliance's time zone. Set yours with `sudo smolofis-admin timezone Asia/Ho_Chi_Minh`, or the job runs at 03:00 UTC. Only apps running at that moment are included.
+A nightly job (around 03:00 in the appliance's time zone) archives Gitea,
+Coolify, deployed apps' Docker volumes and the device's secrets to
+`/var/lib/smolofis/backups`, and keeps the last 7. Gitea and running apps stop
+briefly while it runs. Set the time zone with
+`sudo smolofis-admin timezone Asia/Ho_Chi_Minh`; otherwise the job runs at
+03:00 UTC.
 
 ```bash
-sudo smolofis-backup run                # back up now
-sudo smolofis-backup list               # show backups
+sudo smolofis-backup run                  # back up now
+sudo smolofis-backup list                 # show backups
 sudo smolofis-backup restore <name> --yes
 ```
 
-Restore signs all Gitea browser users out before bringing the restored service online. The data partition needs enough free space to unpack the backup alongside the current Gitea data. The appliance supports the bundled Gitea SQLite database with memory sessions or file sessions at the bundled path. A backup with an unsupported Gitea session layout is refused before the running stack is changed.
-
-Backups live on the same disk, so a disk failure takes them too. To keep a copy elsewhere, put the target in `/etc/smolofis/backup.env` and authorize the appliance's key on it:
+Backups live on the same disk, so keep a copy elsewhere:
 
 ```bash
 echo 'BACKUP_REMOTE=user@host:/path' | sudo tee /etc/smolofis/backup.env
-sudo smolofis-backup push-key           # add this public key to the target
-sudo smolofis-backup push               # copy now; nightly backups then copy automatically
+sudo smolofis-backup push-key   # authorize this key on the target
+sudo smolofis-backup push       # copy now; nightly backups then copy automatically
 ```
 
-Backups contain secrets, so only send them somewhere you trust.
+Backups contain secrets, so only send them somewhere you trust. The office
+directory and file shares have their own backup and recovery procedures; see
+[office recovery](docs/office-recovery.md) and
+[directory recovery](docs/directory-bootstrap.md#restore-the-local-directory).
 
-On appliances with the standalone SMB service, the nightly
-backup stores the share files, Samba configuration, and credential database
-in `standalone-smb.tar.gz`. The backup and restore commands briefly stop a
-running standalone Samba container. When the archive is present, restore
-replaces the standalone share files, configuration, and accounts with the
-saved copies. If the target has no standalone Samba container, restore places
-the files on disk and reports that the container still needs provisioning.
-Older backups without this archive leave standalone SMB as it is. To inspect
-an archive or recover individual files, extract it into a separate directory.
+## Office features (preview)
 
-On appliances with a prepared native office directory, the same backup job
-also creates a private `directory.tar.gz` and SHA-256 checksum. Directory
-sign-in and DNS pause while the job copies a running directory. A stopped
-directory stays stopped. An incomplete directory, concurrent directory change
-or failed restart fails the backup. Check the backup log and service health
-before retrying.
+These are opt-in. None of them is enabled on a fresh install.
 
-**Directory recovery is a separate operation.** The application restore command
-leaves the native directory database, plan, directory TLS files and managed
-group policy in place. To return accounts, passwords and group memberships
-to a saved point on the same appliance, follow the
-[directory recovery procedure](docs/directory-bootstrap.md#restore-the-local-directory).
-On a separate Samba domain member, back up managed folders locally during
-an SMB maintenance window. See [member backup and recovery](docs/admin-production-setup.md#member-backup-and-recovery)
-for the separate commands and ACL checks. The nightly appliance job does
-not collect files from another server.
+- **Office directory:** a native Samba AD directory on the appliance, so each
+  person has one account. See [directory bootstrap](docs/directory-bootstrap.md).
+- **Admin console:** a signed-in console for administrators in a directory
+  group, bound to the device by local enrollment and published privately over
+  Tailscale HTTPS. See [production console setup](docs/admin-production-setup.md),
+  [sign-in](docs/admin-sign-in.md), [enrollment](docs/admin-enrollment.md) and
+  [private access](docs/admin-private-access.md).
+- **File shares:** SMB shares for Windows and macOS, with access managed per
+  person and group.
 
-For a planned outage covering the native directory, Gitea and one joined
-file server, see [coordinated office backup and recovery](docs/office-recovery.md).
-This opt-in workflow requires a dedicated member connection.
-[Encrypted off-host storage](docs/office-recovery.md#encrypted-off-host-storage)
-can retain verified pairs and recover both backup trees before a live restore.
-The [optional daily schedule](docs/office-recovery.md#schedule-off-host-backups)
-uploads recent backups with SMB online or captures a new pair during an
-arranged maintenance window. The [signed-in console](docs/office-recovery.md#check-backup-health)
-warns when the last verified recovery point is overdue. For the full job
-report, run `sudo smolofis-backup office-vault status`. You can also
-[enable HTTPS alerts](docs/office-recovery.md#opt-in-to-https-alerts)
-for failed, interrupted and overdue backups. Check **Backup alerts** in the
-signed-in console to see whether the receiver accepted the latest alert.
+Work in progress, in order: the console on the office network over HTTPS, Gitea
+sign-in with directory accounts, and moving file shares to directory accounts.
+The [office access plan](docs/office-access-plan.md) tracks it.
 
----
+## Troubleshooting
 
-## 🌐 Zero-Config Remote Access (Tailscale)
+`sudo smolofis-support` writes a bundle of logs and system state to
+`/var/lib/smolofis`. It leaves out files that hold secrets, but read it before
+sharing: logs can name hosts and users.
 
-SmolOfis comes with Tailscale pre-installed. You can connect your appliance to your private encrypted mesh network (Tailnet) without opening router ports or configuring dynamic DNS:
-
-1. **Connect to your Tailnet:**
-   ```bash
-   sudo smolofis-tailscale up
-   ```
-   Authenticate via the printed URL in your browser to approve the node.
-
-2. **Access from anywhere:**
-   - **Remote Dashboard:** `http://<tailscale-ip>`
-   - **Remote SSH via Tailscale SSH:** `ssh smolofis@smolofis` (or `ssh smolofis@<tailscale-ip>`)
-   - The dashboard dynamically queries network telemetry and displays your machine's Tailscale IP badge in real time.
-
-3. **Automated / Headless Provisioning:**
-   Place your pre-authenticated auth key in `/etc/smolofis/tailscale.env`:
-   ```bash
-   TAILSCALE_AUTHKEY=tskey-auth-...
-   ```
-   SmolOfis will automatically connect to your Tailnet on boot. Tailscale identity and state are persisted across reboots.
-
----
-
-## 🚧 Project Status: Active Development (Ongoing)
-
-⚠️ **Current Status: Alpha / Work-in-Progress**
-
-SmolOfis is a highly transparent, **ongoing personal portfolio project** aimed at exploring platform engineering, system initialization, and infrastructure automation. 
-
-- **What works right now:** On UEFI and BIOS virtual machines, CI proves the full lifecycle on every change: USB install, boot from disk, Traefik routing, Coolify's SSH access, Gitea runner registration, backup and restore, USB upgrades, signed A/B updates, and automatic rollback.
-- **What has not been proven yet:** Physical hardware, a real Coolify deployment, and a real Gitea Actions job. Treat nightly builds as test builds for a trusted network.
-
-Because this project is actively evolving, breaking changes to the configuration structure are to be expected. Feature requests, architectural feedback, and code contributions are highly encouraged!
-
----
-
-## 🗺️ Implementation Roadmap
-
-The responsive administration console and centralized identity work is tracked
-in the [admin UI implementation checklist](docs/admin-ui-plan.md). The
-[identity prototype protocol](docs/identity-prototype.md) records preliminary
-integration results and the remaining acceptance checks.
-
-### Administration console preview
-
-The new console is disabled by default. To review it locally:
+## Development
 
 ```bash
-SMOLOFIS_CONSOLE_ENABLED=true SMOLOFIS_BIND=127.0.0.1:18090 \
-  cargo run --locked --manifest-path src-dashboard/Cargo.toml
+# Panel: run, test and lint
+cargo run --locked --manifest-path src-dashboard/Cargo.toml
+cargo test --locked --manifest-path src-dashboard/Cargo.toml
+cargo clippy --locked --manifest-path src-dashboard/Cargo.toml --all-targets -- -D warnings
+
+# ISO (as root on a Debian or Ubuntu host; Docker for --precache-images)
+sudo scripts/build-image.sh --binary path/to/smolofis-panel --precache-images
 ```
 
-Open [the console preview](http://127.0.0.1:18090/console). It displays real
-telemetry and service checks, offers Gitea/Coolify launchers and copyable
-diagnostics, and adapts to desktop and phone layouts. Appearance preferences
-apply to the current browser. Account and folder management show their
-not-connected state; this preview does not change appliance configuration.
+The panel listens on port 8090 on all interfaces by default; set
+`SMOLOFIS_BIND=127.0.0.1:8090` to keep it local. CI builds the ISO, boots it
+in QEMU, and runs the full install, upgrade and rollback test
+(`scripts/install-test-iso.sh`) on UEFI and BIOS before any release is
+published.
 
-The preview requires a loopback bind while security and deployment acceptance
-remain open; a LAN or wildcard bind is rejected. With the flag off, console
-pages and assets return 404 and the existing dashboard remains available.
-The remaining platform and security checks are release gates for the new
-administration features.
+## Contributing
 
-An opt-in [directory sign-in preview](docs/admin-sign-in.md) now protects the
-console, classic panel, and telemetry with a dedicated administrator group.
-It includes expiring sessions, CSRF checks, and login throttling, and remains
-restricted to loopback. Optional [local enrollment and recovery controls](docs/admin-enrollment.md)
-bind access to the device and let a console/SSH operator inspect or lock access
-without a working directory. An opt-in [private HTTPS transport candidate](docs/admin-private-access.md)
-adds a separate enrolled loopback backend and Tailscale Serve unit with prerequisite
-checks. Live tailnet/certificate acceptance and production deployment remain pending.
+Issues and discussions are welcome, especially about boot and update
+robustness, the office features, and hardware reports. Tell us which machine
+you ran SmolOfis on and what worked.
 
-### Phase 1: Core Dashboard ✅
-- [x] Scaffold workspace structure.
-- [x] Implement asynchronous service status polling using `tokio` and `reqwest`.
-- [x] Complete the Tailwind CSS dark-mode telemetry layout.
-
-### Phase 2: OS Customization ✅
-- [x] Build the `debootstrap` workflow configuration (Debian 13 "trixie", `scripts/build-image.sh`).
-- [x] Inject custom systemd configurations to manage boot sequencing.
-- [x] Lock down the default minimal package selection.
-
-### Phase 3: The "One-Click" ISO
-- [x] Create a GitHub Actions workflow to compile the full OS image on every main-branch push.
-- [x] Pre-cache core Docker stack images in SquashFS for 100% offline cold boots.
-- [x] Bare-metal interactive installer (`smolofis-install`) for NVMe/SATA internal SSDs.
-- [x] Smoke-test the ISO in QEMU as part of CI (`scripts/smoke-test-iso.sh`), and test the full install and upgrade lifecycle (`scripts/install-test-iso.sh`), before any release is published.
-- [ ] Verify the first flashable `.iso` release boots end-to-end on physical hardware.
-
-### Phase 4: Hardening & Reach (Planned)
-- [x] Unit tests for the panel's state machine, health probes, and config parsing.
-- [x] Vendor dashboard assets — compiled Tailwind + woff2 fonts embedded in the panel binary; fully offline LANs get the styled UI.
-- [x] Zero-config remote access integrations (Tailscale client, daemon enablement, Tailscale SSH, and live dashboard badge).
-- [x] Signed A/B image updates with automatic rollback.
-- [x] Per-device admin accounts, scheduled backups, and USB upgrades.
-- [ ] Verify on physical hardware, with a real Coolify deployment and Gitea Actions job.
-
----
-
-## 🤝 Contributing & Feedback
-
-Since SmolOfis is a collaborative playground to showcase robust systems design, feel free to open an Issue or start a Discussion if you want to chat about:
-- Enhancing the `systemd` boot optimization.
-- Improving compilation times for the Rust web wrapper.
-- Better approaches to sandboxing root filesystems.
-
-Licensed under the MIT License. Built with 🦀 and passion for the independent web.
+Licensed under the [MIT License](LICENSE).
