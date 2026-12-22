@@ -341,6 +341,14 @@ install -o root -g root -m 0644 "${SCRIPT_DIR}/directory/bootstrap.py" \
     "${ROOTFS}/usr/local/lib/smolofis/directory-bootstrap.py"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/console-autostart.py" \
     "${ROOTFS}/usr/local/lib/smolofis/console-autostart.py"
+# Standalone Office permissions: drop-ins applied by a generator only when the
+# persistent /etc/smolofis/office-permissions marker opts in.
+install -D -o root -g root -m 0755 "${SCRIPT_DIR}/office-permissions-generator.sh" \
+    "${ROOTFS}/usr/lib/systemd/system-generators/smolofis-office-permissions"
+for unit in smolofis-admin-worker.service smolofis-console-preview.service; do
+    install -D -o root -g root -m 0644 "${REPO_ROOT}/config/systemd/${unit}.d/office-permissions.conf" \
+        "${ROOTFS}/usr/lib/smolofis/office-permissions/${unit}.conf"
+done
 install -o root -g root -m 0644 "${SCRIPT_DIR}/shares/standalone.py" "${ROOTFS}/usr/local/lib/smolofis/standalone.py"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/shares/member.py" \
     "${ROOTFS}/usr/local/lib/smolofis/shared-folders-member.py"

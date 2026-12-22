@@ -1087,6 +1087,11 @@ log "PASS  locked audit lifecycle fixture prepared before signed update"
 guest "$FINAL_PASSWORD" "sudo install -o root -g root -m 0600 /dev/null /etc/smolofis/console-autostart" \
   || die "could not persist the console opt-in for the locked-enrollment boot check"
 
+# Standalone Office permissions are opted in with a marker on the data
+# partition; drop-ins under /etc/systemd would be lost with the system slot.
+guest "$FINAL_PASSWORD" "sudo install -o root -g root -m 0600 /dev/null /etc/smolofis/office-permissions" \
+  || die "could not write the office-permissions marker"
+
 BUNDLE="${WORK}/bundle"
 mkdir -p "$BUNDLE"
 ssh-keygen -q -t ed25519 -N '' -C test -f "${WORK}/test-key"
@@ -1125,6 +1130,19 @@ slot="$(booted_slot)"
 [[ "$(guest "$FINAL_PASSWORD" "date +%Z")" == "+07" ]] || die "the time zone did not survive a reboot"
 log "PASS  the time zone survives a reboot and an update"
 wait_ready "after the A/B update"
+guest "$FINAL_PASSWORD" "sudo bash -se" <<'EOF' || die "the office-permissions marker did not apply its drop-ins after the signed update"
+for unit in smolofis-admin-worker.service smolofis-console-preview.service; do
+  systemctl show --property=Environment --value "$unit" | tr ' ' '\n' | grep -qx SMOLOFIS_OFFICE_PERMISSIONS=true
+  test -s "/run/systemd/generator/$unit.d/office-permissions.conf"
+done
+systemctl show --property=ReadWritePaths --value smolofis-admin-worker.service | tr ' ' '\n' | grep -qx /etc/smolofis/standalone-smb
+rm /etc/smolofis/office-permissions
+systemctl daemon-reload
+for unit in smolofis-admin-worker.service smolofis-console-preview.service; do
+  if systemctl show --property=Environment --value "$unit" | tr ' ' '\n' | grep -qx SMOLOFIS_OFFICE_PERMISSIONS=true; then exit 1; fi
+done
+EOF
+log "PASS  standalone Office permissions stay opted in across a signed update and turn off with the marker"
 if ! guest "$FINAL_PASSWORD" "systemctl is-enabled smolofis-runner-health.timer && systemctl is-active smolofis-runner-health.timer"; then
   die "runner health timer is not enabled and active after boot"
 fi

@@ -45,6 +45,7 @@ SMB = 'smolofis-standalone-smb'
 OFFICE_KINDS = ('office_grant_write', 'office_revoke_write')
 SEPARATE_KINDS = OFFICE_KINDS + ('runner_restart', 'smb_restart', 'gitea_restart', 'coolify_restart')
 UNITS = ('smolofis-admin-worker.service', 'smolofis-console-preview.service')
+OFFICE_MARKER = Path('/etc/smolofis/office-permissions')
 
 
 def run(*args, **kwargs):
@@ -919,11 +920,17 @@ def exercise(db, tls, passwords, uid):
             print('PASS: installed offboarding guard rejects an enabled account and verifies the disabled GUID and SID')
             completed.append(result)
 
-            # Switch both services to standalone mode using the actual opt-in drop-ins.
-            for unit in UNITS:
-                override = Path(unit + '.d/office-permissions.conf')
-                shutil.copyfile(WORK / 'units' / override, Path('/run/systemd/system') / override)
+            # Switch both services to standalone mode through the shipped opt-in:
+            # the persistent marker and the image's systemd generator.
+            fd = os.open(OFFICE_MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            os.close(fd)
             systemctl('daemon-reload')
+            for unit in UNITS:
+                generated = Path('/run/systemd/generator') / (unit + '.d') / 'office-permissions.conf'
+                assert generated.read_text() == (WORK / 'units' / (unit + '.d') / 'office-permissions.conf').read_text()
+                environment = run('systemctl', 'show', '--property=Environment', '--value', unit).decode()
+                assert 'SMOLOFIS_OFFICE_PERMISSIONS=true' in environment.split(), (unit, environment)
+            print('PASS: the office-permissions marker applies the shipped drop-ins through the generator')
             systemctl('restart', *UNITS)
             login()
             status, html, _ = request('/console/people')
@@ -952,7 +959,7 @@ def prepare(tls):
     policy = CONFIG / 'managed-groups.json'
     worker_env = CONFIG / 'ci-people-worker.env'
     runtime = Path('/run/systemd/system')
-    for path in (config, enrollment, reader, ca, policy, worker_env, JOURNAL):
+    for path in (config, enrollment, reader, ca, policy, worker_env, JOURNAL, OFFICE_MARKER):
         assert not os.path.lexists(path), path
     for unit in UNITS:
         assert not os.path.lexists(runtime / unit)
@@ -1017,6 +1024,7 @@ def prepare(tls):
             overrides = runtime / (unit + '.d')
             if overrides.exists():
                 shutil.rmtree(overrides)
+        OFFICE_MARKER.unlink(missing_ok=True)
         systemctl('daemon-reload')
         # Keep the real reader and enrollment for the installed restore check.
         worker_env.unlink(missing_ok=True)

@@ -427,9 +427,23 @@ packaged preflight check after signed upgrade and fallback.
 
 ### Standalone Office permissions
 
-On an appliance with a standalone file server, enable the journal and install
-the two optional `office-permissions.conf` drop-ins from `config/systemd`
-for the worker and private console. Restart those two units during setup.
+On an appliance with a standalone file server, enable the journal and opt in
+with an empty marker on the data partition, then reload systemd and restart
+the worker and private console:
+
+```bash
+sudo install -o root -g root -m 0600 /dev/null /etc/smolofis/office-permissions
+sudo systemctl daemon-reload
+sudo systemctl restart smolofis-admin-worker.service smolofis-console-preview.service
+```
+
+A systemd generator in the image (`smolofis-office-permissions`) applies the two
+`office-permissions.conf` drop-ins from `config/systemd` whenever that marker is
+an empty root-owned 0600 file. Do not copy the drop-ins into `/etc/systemd`: the
+root filesystem's writable layer is a tmpfs, so they would be gone after the next
+reboot. To turn the mode off, remove the marker, reload systemd and restart the
+two units. If the private console's HTTPS unit stops with its backend, start it
+again.
 The console administrator signs in through the directory. The Office account
 list comes from the standalone container's Samba password database.
 
