@@ -11,18 +11,27 @@ an existing office onto it is a separate, planned migration.
 
 ## Status
 
-Proven in the [local lab](#local-lab) against a real Samba AD directory:
-joining, group-based read and write, denial for people outside the groups,
-per-share client restrictions, required encryption, guest reads, inherited
-group access on new files, and serving again after a stop without a new join.
+Proven:
+
+- in the [local lab](#local-lab), against a real Samba AD directory: joining,
+  group-based read and write, denial for people outside the groups, per-share
+  client restrictions, required encryption, guest reads, inherited group
+  access on new files, and serving again after a stop without a new join;
+- on an installed appliance in the [install test](#install-test): the shipped
+  image and unit serve again, with the same machine account, after a signed
+  A/B update and after a rollback. Passed on BIOS and UEFI in CI run
+  50747416398;
+- with the native macOS SMB client (macOS 27.3, 2026-12-22,
+  [macOS check](#native-macos-check)): editors create, read and delete on an
+  SMB 3.1.1 session with encryption required (AES-128-GCM), viewers read but
+  cannot create or delete, people outside both groups are refused, guests read
+  Public but cannot write.
 
 Not yet proven:
 
-- running on an installed appliance across a reboot, a signed A/B update and
-  a rollback. The [install test stage](#install-test) covers this and passed
-  on BIOS and UEFI in CI run 50747416398;
-- native Windows and macOS clients against this service (M4 proved them
-  against a member on a separate machine);
+- the native Windows client against this service. M4 proved Windows 11
+  against a member on a separate machine; this needs a Windows machine on the
+  lab or appliance network;
 - the migration from the standalone server (`office-migrate apply` does not
   exist yet).
 
@@ -119,6 +128,27 @@ Samba AD directory with three people and three groups, then runs
 shares the Docker socket. Lab state lives under `/var/lib/smolofis-office-lab`
 on the Docker host, inside the OrbStack VM on macOS, because folders shared
 from macOS do not support POSIX ACLs.
+
+### Native macOS check
+
+```bash
+scripts/dev/office-files-lab.sh keep
+scripts/dev/office-files-macos.sh
+scripts/dev/office-files-lab.sh down
+```
+
+`office-files-macos.sh` mounts the lab's shares with `mount_smbfs` and checks
+them as each person. OrbStack does not route the lab subnet to macOS, so two
+socat forwarders carry the connection from `127.0.0.1:1445` through the lab
+directory container's network namespace. The member sees the client at the
+directory's address, which the Office share allows. Only transport is
+forwarded; sign-in, encryption and file operations are the macOS client's own.
+
+A person outside the share's groups signs in, and then the share connection
+is refused with `NT_STATUS_ACCESS_DENIED`. macOS retries that refusal and
+reports "Operation timed out", not a permission error. The script confirms the
+denial in the member's log. Expect the same message when someone without
+access tries to connect from a Mac.
 
 ## Install test
 
