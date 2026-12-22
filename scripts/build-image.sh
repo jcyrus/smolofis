@@ -348,13 +348,16 @@ install -D -o root -g root -m 0644 "${REPO_ROOT}/config/system/console-firewall.
 install -D -o root -g root -m 0644 "${REPO_ROOT}/config/traefik/smolofis-console.yaml" \
     "${ROOTFS}/usr/share/smolofis/traefik/smolofis-console.yaml"
 
-# Standalone Office permissions: drop-ins applied by a generator only when the
-# persistent /etc/smolofis/office-permissions marker opts in.
-install -D -o root -g root -m 0755 "${SCRIPT_DIR}/office-permissions-generator.sh" \
-    "${ROOTFS}/usr/lib/systemd/system-generators/smolofis-office-permissions"
-for unit in smolofis-admin-worker.service smolofis-console-preview.service; do
-    install -D -o root -g root -m 0644 "${REPO_ROOT}/config/systemd/${unit}.d/office-permissions.conf" \
-        "${ROOTFS}/usr/lib/smolofis/office-permissions/${unit}.conf"
+# Console opt-ins (standalone Office permissions, People account changes):
+# drop-ins applied by a generator only while the matching persistent marker
+# under /etc/smolofis opts in.
+install -D -o root -g root -m 0755 "${SCRIPT_DIR}/opt-in-generator.sh" \
+    "${ROOTFS}/usr/lib/systemd/system-generators/smolofis-opt-ins"
+for feature in office-permissions directory-writes; do
+    for unit in smolofis-admin-worker.service smolofis-console-preview.service; do
+        install -D -o root -g root -m 0644 "${REPO_ROOT}/config/systemd/${unit}.d/${feature}.conf" \
+            "${ROOTFS}/usr/lib/smolofis/opt-ins/${feature}/${unit}.conf"
+    done
 done
 install -o root -g root -m 0644 "${SCRIPT_DIR}/web_ca.py" "${ROOTFS}/usr/local/lib/smolofis/web_ca.py"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/shares/standalone.py" "${ROOTFS}/usr/local/lib/smolofis/standalone.py"
