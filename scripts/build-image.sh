@@ -341,6 +341,13 @@ install -o root -g root -m 0644 "${SCRIPT_DIR}/directory/bootstrap.py" \
     "${ROOTFS}/usr/local/lib/smolofis/directory-bootstrap.py"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/console-autostart.py" \
     "${ROOTFS}/usr/local/lib/smolofis/console-autostart.py"
+# The console backend's firewall, and its LAN route for Traefik. smolofis-firstboot
+# installs the route only while /etc/smolofis/console-lan opts in.
+install -D -o root -g root -m 0644 "${REPO_ROOT}/config/system/console-firewall.nft" \
+    "${ROOTFS}/usr/lib/smolofis/console-firewall.nft"
+install -D -o root -g root -m 0644 "${REPO_ROOT}/config/traefik/smolofis-console.yaml" \
+    "${ROOTFS}/usr/share/smolofis/traefik/smolofis-console.yaml"
+
 # Standalone Office permissions: drop-ins applied by a generator only when the
 # persistent /etc/smolofis/office-permissions marker opts in.
 install -D -o root -g root -m 0755 "${SCRIPT_DIR}/office-permissions-generator.sh" \
@@ -388,6 +395,7 @@ install -o root -g root -m 0644 \
     "${REPO_ROOT}/config/systemd/smolofis-identity-save.service" \
     "${REPO_ROOT}/config/systemd/smolofis-identity-save.path" \
     "${REPO_ROOT}/config/systemd/smolofis-directory.service" \
+    "${REPO_ROOT}/config/systemd/smolofis-console-firewall.service" \
     "${ROOTFS}/etc/systemd/system/"
 
 # Install the private console units as image defaults so local preview overrides
@@ -531,6 +539,7 @@ systemctl --root="${ROOTFS}" enable \
     smolofis-identity-save.path \
     smolofis-tailscale-connect.service \
     smolofis-console-autostart.timer \
+    smolofis-console-firewall.service \
     smolofis-backup.timer \
     smolofis-office-vault.timer \
     smolofis-update-verify.service \

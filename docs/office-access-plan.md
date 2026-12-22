@@ -237,20 +237,26 @@ remains available with two-factor authentication.
 
 ### 3b. Reach the backend from Traefik
 
-- [ ] Add a `--office-console` mode that binds `0.0.0.0:8091` with the same
-      fixed authentication and enrollment requirements as `--private-console`.
-- [ ] Extend the lockdown in `scripts/smolofis-admin.sh` with the existing 8090
-      pattern: accept 8091 on `lo`, `docker0` and `br-*`, and drop it
-      elsewhere. The panel refuses to start in this mode if the drop rule is
-      absent.
-- [ ] Write `coolify/proxy/dynamic/smolofis-console.yaml` from
-      `scripts/smolofis-firstboot.sh`: an `https` router for
-      `Host(\`smolofis.local\`) || Host(\`<LAN IP>\`)` with paths `/console`,
-      `/auth`, `/api/console`, `/api/operations`, `/assets`, served by
-      `http://host.docker.internal:8091` with the certificate from 3c. Add an
-      `http` router on the same hosts that redirects those paths to HTTPS.
-      Traefik preserves `Host`. The application still ignores forwarded
-      headers.
+- [x] A persistent opt-in, `/etc/smolofis/console-lan` (`smolofis-admin
+      console-lan enable|disable|status`), makes `--private-console` listen on
+      `0.0.0.0:8091` instead of loopback, with the same authentication and
+      enrollment requirements. One backend serves Tailscale Serve and
+      Traefik, so there is no separate `--office-console` mode to keep in step.
+- [x] `smolofis-console-firewall.service` drops port 8091 on every interface
+      except `lo`, `docker0` and `br-*`, in its own nftables table, at every
+      boot before the network. The backend unit requires it, so systemd will
+      not start the backend without the rule. (The panel runs unprivileged
+      and cannot inspect nftables itself.)
+- [x] The Traefik route ships in the image and `smolofis-firstboot` installs
+      it while the marker exists: unclaimed HTTPS hosts go to
+      `http://host.docker.internal:8091` at the lowest priority, and HTTP
+      `/console` and `/auth` redirect to HTTPS. No LAN address is written into
+      Traefik; the backend's Host check against `origins` decides.
+      See [private access](admin-private-access.md#console-on-the-office-network-opt-in).
+- [ ] The install test proves the route through Traefik, the redirect, and
+      that port 8091 stays closed to a LAN client. It uses a stand-in listener,
+      so it does not prove an enrolled sign-in over LAN HTTPS; that needs 3c's
+      certificate.
 
 ### 3c. A device web CA
 

@@ -120,6 +120,23 @@ pub fn require_trusted_file(path: &Path) -> Result<()> {
     trusted(path, false, 0)
 }
 
+/// A persistent opt-in marker: `Ok(false)` when absent, `Ok(true)` when it is an
+/// empty, root-owned regular file under trusted directories. Anything else is
+/// an error, so a tampered marker stops the caller instead of being ignored.
+pub(crate) fn opt_in_marker(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).context("read opt-in marker"),
+        Ok(_) => {}
+    }
+    trusted(path, false, 0)?;
+    anyhow::ensure!(
+        fs::metadata(path)?.len() == 0,
+        "opt-in marker must be an empty file"
+    );
+    Ok(true)
+}
+
 pub fn read_configuration(path: &Path) -> Result<Vec<u8>> {
     trusted(path, false, 0)?;
     let mut bytes = Vec::new();
@@ -723,6 +740,17 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
     #[cfg(unix)]
+    #[test]
+    fn opt_in_markers_are_absent_or_trusted() {
+        let missing =
+            std::env::temp_dir().join(format!("smolofis-marker-{}", random_id().unwrap()));
+        assert!(!opt_in_marker(&missing).unwrap());
+        // A marker in a world-writable directory could be planted by anyone.
+        fs::write(&missing, b"").unwrap();
+        assert!(opt_in_marker(&missing).is_err());
+        fs::remove_file(&missing).unwrap();
+    }
+
     #[test]
     fn public_and_symlink_paths_are_not_trusted() {
         assert!(trusted(Path::new("relative"), false, 0).is_err());

@@ -29,6 +29,43 @@ apply to every process configured with that state. Git/Coolify launchers still
 reference the existing application ports. This step does not publish or add
 HTTPS to those applications; their access policies remain separate.
 
+## Console on the office network (opt-in)
+
+The same enrolled backend can also serve the office network over HTTPS through
+Coolify's Traefik. It is off by default.
+
+```bash
+sudo smolofis-admin console-lan status
+sudo smolofis-admin console-lan enable
+sudo smolofis-admin console-lan disable
+```
+
+- `enable` writes the root-owned marker `/etc/smolofis/console-lan` and
+  installs the Traefik route. It refuses if `smolofis-console-firewall.service`
+  is not active. A running backend restarts, and the HTTPS unit starts again
+  if it was running.
+- With the marker, `--private-console` listens on `0.0.0.0:8091` instead of
+  `127.0.0.1:8091`. Tailscale Serve still proxies to `127.0.0.1:8091`. A marker
+  that is not an empty root-owned file stops the backend from starting.
+- `smolofis-console-firewall.service` loads the `inet smolofis_console` table
+  at every boot, before the network. It accepts port 8091 only on `lo`,
+  `docker0` and `br-*`, and drops it on every other interface, including the
+  LAN and `tailscale0`. The backend unit requires it. Containers on Docker
+  bridges can still reach port 8091 and must sign in like anyone else.
+- The route (`config/traefik/smolofis-console.yaml`) sends HTTPS requests for
+  hosts no app claims to the backend, at the lowest priority, so apps' Host
+  rules win. HTTP requests for `/console` and `/auth` redirect to HTTPS.
+  `smolofis-firstboot` installs the route at boot only while the marker exists.
+- The backend accepts only the hosts listed in `origins` in
+  `/etc/smolofis/panel-auth.json` ([sign-in](admin-sign-in.md)). Add the LAN
+  origins, for example `https://smolofis.local` and `https://192.168.1.254`,
+  and keep the `ts.net` origin. Then run `console-enroll` again, because
+  enrollment binds the configuration file.
+- Until the device web CA (step 3c of the [office access plan](office-access-plan.md))
+  issues a certificate, Traefik serves its default self-signed certificate,
+  and browsers warn. Do not ask staff to click through that warning; wait for
+  3c.
+
 ## Prerequisites before an isolated VM trial
 
 - The server is already joined to the intended tailnet, with a stable MagicDNS

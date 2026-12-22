@@ -38,6 +38,8 @@ SMP=2
 SSH_PORT=2223
 PANEL_PORT=8651
 PROXY_PORT=8653
+# Plays a LAN client trying the console backend directly.
+CONSOLE_PORT=8654
 WORK="$(mktemp -d)"
 DISK="${WORK}/disk.raw"
 SERIAL_LOG="${WORK}/serial.log"
@@ -142,7 +144,7 @@ boot_vm() {
     -drive "file=${DISK},format=raw,if=none,id=disk0" \
     -device virtio-blk-pci,drive=disk0,bootindex=1 \
     "$@" \
-    -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${SSH_PORT}-:22,hostfwd=tcp:127.0.0.1:${PANEL_PORT}-:8090,hostfwd=tcp:127.0.0.1:${PROXY_PORT}-:80" \
+    -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${SSH_PORT}-:22,hostfwd=tcp:127.0.0.1:${PANEL_PORT}-:8090,hostfwd=tcp:127.0.0.1:${PROXY_PORT}-:80,hostfwd=tcp:127.0.0.1:${CONSOLE_PORT}-:8091" \
     -device virtio-net-pci,netdev=net0 \
     -display none -serial "file:${SERIAL_LOG}" -monitor none \
     "${REBOOT_ARGS[@]}" &
@@ -1143,6 +1145,44 @@ for unit in smolofis-admin-worker.service smolofis-console-preview.service; do
 done
 EOF
 log "PASS  standalone Office permissions stay opted in across a signed update and turn off with the marker"
+
+# LAN console route (step 3b). A stand-in listener on 8091 proves the network
+# path: Traefik reaches it over a Docker bridge, the LAN cannot.
+guest "$FINAL_PASSWORD" "sudo bash -se" <<'EOF' || die "the LAN console route or its firewall failed"
+systemctl is-active --quiet smolofis-console-firewall.service
+nft list table inet smolofis_console | grep -q 'tcp dport 8091 drop'
+# set -e ignores negated commands, so test explicitly.
+if systemctl is-active --quiet smolofis-console-preview.service; then exit 1; fi
+install -d -m 0755 /run/console-lan-probe
+echo console-lan-probe > /run/console-lan-probe/index.html
+setsid runuser -u nobody -- python3 -m http.server 8091 --bind 0.0.0.0 --directory /run/console-lan-probe \
+  >/dev/null 2>&1 < /dev/null &
+smolofis-admin console-lan enable >/dev/null
+smolofis-admin console-lan status | grep -qx 'route     installed'
+for _ in $(seq 1 30); do
+  curl -fsSk --max-time 5 --resolve smolofis.local:443:127.0.0.1 https://smolofis.local/ | grep -qx console-lan-probe && break
+  sleep 1
+done
+curl -fsSk --max-time 5 --resolve smolofis.local:443:127.0.0.1 https://smolofis.local/ | grep -qx console-lan-probe
+location=$(curl -sS --max-time 5 -o /dev/null -w '%{redirect_url}' -H 'Host: smolofis.local' http://127.0.0.1/console)
+[[ "$location" == https://smolofis.local/console ]]
+EOF
+if curl -sS --max-time 5 "http://127.0.0.1:${CONSOLE_PORT}/" >/dev/null 2>&1; then
+  die "port 8091 answered a LAN client"
+fi
+guest "$FINAL_PASSWORD" "sudo bash -se" <<'EOF' || die "disabling the LAN console route failed"
+smolofis-admin console-lan disable >/dev/null
+test ! -e /etc/smolofis/console-lan
+pkill -u nobody -f 'http.server 8091' || true
+rm -rf /run/console-lan-probe
+for _ in $(seq 1 30); do
+  code=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' -H 'Host: smolofis.local' http://127.0.0.1/console)
+  [[ "$code" == 404 ]] && exit 0
+  sleep 1
+done
+exit 1
+EOF
+log "PASS  the LAN console route reaches the backend through Traefik only; port 8091 stays closed to the LAN"
 if ! guest "$FINAL_PASSWORD" "systemctl is-enabled smolofis-runner-health.timer && systemctl is-active smolofis-runner-health.timer"; then
   die "runner health timer is not enabled and active after boot"
 fi

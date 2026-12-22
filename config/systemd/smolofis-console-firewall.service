@@ -1,0 +1,17 @@
+# Drops the console backend's port on every interface except loopback and
+# Docker bridges, before the network or the console starts. The console unit
+# requires this one, so it never listens without the rule.
+[Unit]
+Description=SmolOfis console backend firewall (port 8091)
+DefaultDependencies=no
+Before=network-pre.target smolofis-console-preview.service shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /usr/lib/smolofis/console-firewall.nft
+
+[Install]
+WantedBy=multi-user.target

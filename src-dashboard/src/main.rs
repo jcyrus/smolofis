@@ -90,9 +90,21 @@ async fn main() -> anyhow::Result<()> {
     if private_preview {
         // The separate private service cannot be widened by environment overrides.
         config.console_enabled = true;
-        config.bind_addr = "127.0.0.1:8091".parse().expect("fixed loopback address");
+        // Only the root-owned LAN opt-in widens it, so Traefik can reach it over a
+        // Docker bridge. smolofis-console-firewall.service, which this unit
+        // requires, drops 8091 on every other interface.
+        let lan = enrollment::opt_in_marker(std::path::Path::new(CONSOLE_LAN_MARKER))?;
+        config.bind_addr = if lan {
+            "0.0.0.0:8091"
+        } else {
+            "127.0.0.1:8091"
+        }
+        .parse()
+        .expect("fixed console address");
+    } else {
+        // Environment-configured consoles stay on loopback.
+        config.validate()?;
     }
-    config.validate()?;
     info!(
         version = env!("CARGO_PKG_VERSION"),
         bind = %config.bind_addr,
@@ -180,6 +192,9 @@ async fn main() -> anyhow::Result<()> {
 }
 
 /// Resolves on SIGINT or SIGTERM so systemd stops are graceful.
+/// Persistent opt-in: serve the enrolled console to Traefik for LAN HTTPS (step 3b).
+const CONSOLE_LAN_MARKER: &str = "/etc/smolofis/console-lan";
+
 async fn shutdown_signal() {
     let ctrl_c = async {
         tokio::signal::ctrl_c()
