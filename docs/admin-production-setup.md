@@ -437,7 +437,7 @@ sudo systemctl daemon-reload
 sudo systemctl restart smolofis-admin-worker.service smolofis-console-preview.service
 ```
 
-A systemd generator in the image (`smolofis-office-permissions`) applies the two
+A systemd generator in the image (`smolofis-opt-ins`) applies the two
 `office-permissions.conf` drop-ins from `config/systemd` whenever that marker is
 an empty root-owned 0600 file. Do not copy the drop-ins into `/etc/systemd`: the
 root filesystem's writable layer is a tmpfs, so they would be gone after the next
@@ -471,6 +471,34 @@ and result. After an unknown result, refresh Office and inspect the operation
 before retrying. If the inventory is unavailable, check the container, its
 configuration mount, the maintenance lock, and the policy above.
 
+### People account changes
+
+The People page lists directory accounts and groups read-only until account
+changes are opted in. The opt-in adds **Create an account** and, for accounts
+created there, **Reset a password** and **Disable an account**. It needs a prepared directory
+(`smolofis-admin directory-prepare`), a console enrollment, and the
+journal:
+
+```bash
+sudo install -o root -g root -m 0600 /dev/null /etc/smolofis/directory-writes
+sudo systemctl daemon-reload
+sudo systemctl restart smolofis-admin-worker.service smolofis-console-preview.service
+```
+
+The same `smolofis-opt-ins` generator applies the two `directory-writes.conf`
+drop-ins from `config/systemd` while that marker is an empty root-owned 0600
+file. Confirm it took effect with
+`systemctl show --property=Environment smolofis-console-preview.service`,
+which lists `SMOLOFIS_DIRECTORY_WRITES=true`. To turn account changes off,
+remove the marker, reload systemd and restart the two units. Accounts already
+created stay in the directory.
+
+Changing group membership also needs `/etc/smolofis/managed-groups.json`
+(format in `docs/admin-ui-plan.md`). Without it, People can create, reset and disable
+accounts but shows groups read-only. Accounts created here sign in to the
+directory. They reach the Office share only after a directory-backed file
+server serves it (below). The standalone file server keeps its own accounts.
+
 ### Directory-backed Office access in People
 
 After a Samba domain member serves Office, configure the private console with
@@ -478,8 +506,8 @@ After a Samba domain member serves Office, configure the private console with
 two distinct directory group GUIDs from its managed group inventory. These
 must be dedicated Office groups. The member must admit both groups, allow
 writes for the writer group, and grant corresponding filesystem access.
-Enable the existing People directory-write controls. Standalone Office mode
-hides this directory-specific form.
+Opt in to [People account changes](#people-account-changes). Standalone
+Office mode hides this directory-specific form.
 
 People can then add a managed account to the viewing group and optionally
 to the editing group. Changing back to viewing removes only the editing

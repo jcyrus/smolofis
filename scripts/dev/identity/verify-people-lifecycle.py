@@ -46,6 +46,7 @@ OFFICE_KINDS = ('office_grant_write', 'office_revoke_write')
 SEPARATE_KINDS = OFFICE_KINDS + ('runner_restart', 'smb_restart', 'gitea_restart', 'coolify_restart')
 UNITS = ('smolofis-admin-worker.service', 'smolofis-console-preview.service')
 OFFICE_MARKER = Path('/etc/smolofis/office-permissions')
+DIRECTORY_WRITES_MARKER = Path('/etc/smolofis/directory-writes')
 
 
 def run(*args, **kwargs):
@@ -959,7 +960,7 @@ def prepare(tls):
     policy = CONFIG / 'managed-groups.json'
     worker_env = CONFIG / 'ci-people-worker.env'
     runtime = Path('/run/systemd/system')
-    for path in (config, enrollment, reader, ca, policy, worker_env, JOURNAL, OFFICE_MARKER):
+    for path in (config, enrollment, reader, ca, policy, worker_env, JOURNAL, OFFICE_MARKER, DIRECTORY_WRITES_MARKER):
         assert not os.path.lexists(path), path
     for unit in UNITS:
         assert not os.path.lexists(runtime / unit)
@@ -1003,7 +1004,7 @@ def prepare(tls):
                 )
                 # This fixture does not provision the production audit log.
                 (overrides / 'audit.conf').symlink_to('/dev/null')
-            for name in ('journal', 'management', 'directory-writes'):
+            for name in ('journal', 'management'):
                 source = WORK / 'units' / (unit + '.d') / (name + '.conf')
                 if source.is_file():
                     (overrides / source.name).write_text(
@@ -1012,7 +1013,17 @@ def prepare(tls):
                 '[Service]\nEnvironment=SMOLOFIS_RUNNER_RESTART=true\nEnvironment=SMOLOFIS_SMB_RESTART=true\n'
                 'Environment=SMOLOFIS_APP_RESTARTS=true\n'
             )
+        # Account changes come from the shipped opt-in: the persistent marker
+        # and the image's systemd generator.
+        fd = os.open(DIRECTORY_WRITES_MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(fd)
         systemctl('daemon-reload')
+        for unit in UNITS:
+            generated = Path('/run/systemd/generator') / (unit + '.d') / 'directory-writes.conf'
+            assert generated.read_text() == (WORK / 'units' / (unit + '.d') / 'directory-writes.conf').read_text()
+            environment = run('systemctl', 'show', '--property=Environment', '--value', unit).decode()
+            assert 'SMOLOFIS_DIRECTORY_WRITES=true' in environment.split(), (unit, environment)
+        print('PASS: the directory-writes marker applies the shipped drop-ins through the generator')
         start_attempted = True
         systemctl('start', *UNITS)
         completed, added = exercise(db, tls, passwords, account.pw_uid)
@@ -1025,6 +1036,7 @@ def prepare(tls):
             if overrides.exists():
                 shutil.rmtree(overrides)
         OFFICE_MARKER.unlink(missing_ok=True)
+        DIRECTORY_WRITES_MARKER.unlink(missing_ok=True)
         systemctl('daemon-reload')
         # Keep the real reader and enrollment for the installed restore check.
         worker_env.unlink(missing_ok=True)

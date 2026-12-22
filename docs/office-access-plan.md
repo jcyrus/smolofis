@@ -122,9 +122,15 @@ appliance's `0.1.0-dev.124`.
 - [ ] Replace that hand install with the persistent opt-in. The root
       filesystem's writable layer is a tmpfs (`upperdir=/run/live/overlay/rw`),
       so the copied drop-ins disappear at the next reboot or update. Once a
-      nightly ships the `smolofis-office-permissions` generator, update and run
+      nightly ships the `smolofis-opt-ins` generator (formerly
+      `smolofis-office-permissions`), update and run
       `sudo install -o root -g root -m 0600 /dev/null /etc/smolofis/office-permissions`,
       then reload systemd and restart both units.
+- [ ] Turn on People account changes so staff accounts can be created in the
+      console: once a nightly ships the `directory-writes` opt-in, run
+      `sudo install -o root -g root -m 0600 /dev/null /etc/smolofis/directory-writes`,
+      reload systemd, restart both units, and create the first staff account
+      at `/console/people`. These accounts reach Office only after 2c.
 - [ ] Confirm that `/console/shares` lists `office` and `public` with their
       accounts, and that a write-access change is visible from a Windows or
       macOS client after it reconnects.

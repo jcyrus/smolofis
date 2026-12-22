@@ -1089,10 +1089,13 @@ log "PASS  locked audit lifecycle fixture prepared before signed update"
 guest "$FINAL_PASSWORD" "sudo install -o root -g root -m 0600 /dev/null /etc/smolofis/console-autostart" \
   || die "could not persist the console opt-in for the locked-enrollment boot check"
 
-# Standalone Office permissions are opted in with a marker on the data
-# partition; drop-ins under /etc/systemd would be lost with the system slot.
+# Standalone Office permissions and People account changes are opted in with
+# markers on the data partition; drop-ins under /etc/systemd would be lost with
+# the system slot.
 guest "$FINAL_PASSWORD" "sudo install -o root -g root -m 0600 /dev/null /etc/smolofis/office-permissions" \
   || die "could not write the office-permissions marker"
+guest "$FINAL_PASSWORD" "sudo install -o root -g root -m 0600 /dev/null /etc/smolofis/directory-writes" \
+  || die "could not write the directory-writes marker"
 
 BUNDLE="${WORK}/bundle"
 mkdir -p "$BUNDLE"
@@ -1132,19 +1135,23 @@ slot="$(booted_slot)"
 [[ "$(guest "$FINAL_PASSWORD" "date +%Z")" == "+07" ]] || die "the time zone did not survive a reboot"
 log "PASS  the time zone survives a reboot and an update"
 wait_ready "after the A/B update"
-guest "$FINAL_PASSWORD" "sudo bash -se" <<'EOF' || die "the office-permissions marker did not apply its drop-ins after the signed update"
+guest "$FINAL_PASSWORD" "sudo bash -se" <<'EOF' || die "the console opt-in markers did not apply their drop-ins after the signed update"
+has_env() { systemctl show --property=Environment --value "$1" | tr ' ' '\n' | grep -qx "$2"; }
 for unit in smolofis-admin-worker.service smolofis-console-preview.service; do
-  systemctl show --property=Environment --value "$unit" | tr ' ' '\n' | grep -qx SMOLOFIS_OFFICE_PERMISSIONS=true
+  has_env "$unit" SMOLOFIS_OFFICE_PERMISSIONS=true
+  has_env "$unit" SMOLOFIS_DIRECTORY_WRITES=true
   test -s "/run/systemd/generator/$unit.d/office-permissions.conf"
+  test -s "/run/systemd/generator/$unit.d/directory-writes.conf"
 done
 systemctl show --property=ReadWritePaths --value smolofis-admin-worker.service | tr ' ' '\n' | grep -qx /etc/smolofis/standalone-smb
-rm /etc/smolofis/office-permissions
+rm /etc/smolofis/office-permissions /etc/smolofis/directory-writes
 systemctl daemon-reload
 for unit in smolofis-admin-worker.service smolofis-console-preview.service; do
-  if systemctl show --property=Environment --value "$unit" | tr ' ' '\n' | grep -qx SMOLOFIS_OFFICE_PERMISSIONS=true; then exit 1; fi
+  if has_env "$unit" SMOLOFIS_OFFICE_PERMISSIONS=true; then exit 1; fi
+  if has_env "$unit" SMOLOFIS_DIRECTORY_WRITES=true; then exit 1; fi
 done
 EOF
-log "PASS  standalone Office permissions stay opted in across a signed update and turn off with the marker"
+log "PASS  console opt-ins (Office permissions, People account changes) survive a signed update and turn off with their markers"
 
 # LAN console route (step 3b). A stand-in listener on 8091 proves the network
 # path: Traefik reaches it over a Docker bridge, the LAN cannot.

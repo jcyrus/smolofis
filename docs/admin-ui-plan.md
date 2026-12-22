@@ -506,10 +506,11 @@ failures and never log credentials.
 - [x] Add a root-only offboarding history bound to the completed directory disable. Record each SMB or Gitea attempt before dispatch, retain partial results and explicit retries, and reject stale or conflicting receipts. Keep the directory journal format compatible with earlier builds.
   - Linux acceptance used receipts from the isolated SMB and Gitea lab. The history retained the interrupted SSH-key step across command invocations and recorded a verified retry without overwriting the original attempt. The previous Linux panel read the same directory record and left both files unchanged.
 
-Lab enrollment and the existing management and journal drop-ins are prerequisites
-for the account changes preview. The additional `directory-writes.conf` drop-in
-for each service opts in the console and worker separately. These drop-ins are
-outside the appliance image's default startup configuration.
+Enrollment and the image's management and journal drop-ins are prerequisites
+for account changes. The `directory-writes.conf` drop-ins for the console and
+worker ship in the image but apply only while the persistent
+`/etc/smolofis/directory-writes` marker opts in; see
+[People account changes](admin-production-setup.md#people-account-changes).
 
 Membership editing requires a root-owned `/etc/smolofis/managed-groups.json`
 readable by the console (mode 0644). Use a JSON array of up to 64 distinct
