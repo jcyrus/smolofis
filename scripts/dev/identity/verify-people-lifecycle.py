@@ -47,6 +47,7 @@ SEPARATE_KINDS = OFFICE_KINDS + ('runner_restart', 'smb_restart', 'gitea_restart
 UNITS = ('smolofis-admin-worker.service', 'smolofis-console-preview.service')
 OFFICE_MARKER = Path('/etc/smolofis/office-permissions')
 DIRECTORY_WRITES_MARKER = Path('/etc/smolofis/directory-writes')
+OFFICE_GROUPS = Path('/etc/smolofis/office-groups.json')
 
 
 def run(*args, **kwargs):
@@ -960,7 +961,7 @@ def prepare(tls):
     policy = CONFIG / 'managed-groups.json'
     worker_env = CONFIG / 'ci-people-worker.env'
     runtime = Path('/run/systemd/system')
-    for path in (config, enrollment, reader, ca, policy, worker_env, JOURNAL, OFFICE_MARKER, DIRECTORY_WRITES_MARKER):
+    for path in (config, enrollment, reader, ca, policy, worker_env, JOURNAL, OFFICE_MARKER, DIRECTORY_WRITES_MARKER, OFFICE_GROUPS):
         assert not os.path.lexists(path), path
     for unit in UNITS:
         assert not os.path.lexists(runtime / unit)
@@ -997,11 +998,6 @@ def prepare(tls):
             overrides = runtime / (unit + '.d')
             overrides.mkdir()
             if unit == 'smolofis-console-preview.service':
-                (overrides / 'office-groups.conf').write_text(
-                    '[Service]\n'
-                    f'Environment=SMOLOFIS_OFFICE_READER_GUID={guid(entry(db, OFFICE_GROUP))}\n'
-                    f'Environment=SMOLOFIS_OFFICE_WRITER_GUID={guid(entry(db, EDITORS))}\n'
-                )
                 # This fixture does not provision the production audit log.
                 (overrides / 'audit.conf').symlink_to('/dev/null')
             for name in ('journal', 'management'):
@@ -1013,6 +1009,11 @@ def prepare(tls):
                 '[Service]\nEnvironment=SMOLOFIS_RUNNER_RESTART=true\nEnvironment=SMOLOFIS_SMB_RESTART=true\n'
                 'Environment=SMOLOFIS_APP_RESTARTS=true\n'
             )
+        # People's Office access groups come from the file that
+        # `office-migrate cutover` writes.
+        OFFICE_GROUPS.write_text(json.dumps({'version': 1, 'reader': guid(entry(db, OFFICE_GROUP)),
+                                             'writer': guid(entry(db, EDITORS))}))
+        OFFICE_GROUPS.chmod(0o644)
         # Account changes come from the shipped opt-in: the persistent marker
         # and the image's systemd generator.
         fd = os.open(DIRECTORY_WRITES_MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -1037,6 +1038,7 @@ def prepare(tls):
                 shutil.rmtree(overrides)
         OFFICE_MARKER.unlink(missing_ok=True)
         DIRECTORY_WRITES_MARKER.unlink(missing_ok=True)
+        OFFICE_GROUPS.unlink(missing_ok=True)
         systemctl('daemon-reload')
         # Keep the real reader and enrollment for the installed restore check.
         worker_env.unlink(missing_ok=True)

@@ -501,10 +501,14 @@ server serves it (below). The standalone file server keeps its own accounts.
 
 ### Directory-backed Office access in People
 
-After a Samba domain member serves Office, configure the private console with
-`SMOLOFIS_OFFICE_READER_GUID` and `SMOLOFIS_OFFICE_WRITER_GUID` using the
-two distinct directory group GUIDs from its managed group inventory. These
-must be dedicated Office groups. The member must admit both groups, allow
+After a Samba domain member serves Office, the private console reads the
+Office viewer and editor groups from the root-owned, mode `0644` file
+`/etc/smolofis/office-groups.json`:
+`{"version":1,"reader":"<guid>","writer":"<guid>"}`, two distinct lowercase
+GUIDs that are also in `managed-groups.json`. `smolofis-admin office-migrate
+cutover` writes it ([office file service](office-files.md)). The
+`SMOLOFIS_OFFICE_READER_GUID` and `SMOLOFIS_OFFICE_WRITER_GUID` environment
+pair overrides the file in lab fixtures. These must be dedicated Office groups. The member must admit both groups, allow
 writes for the writer group, and grant corresponding filesystem access.
 Opt in to [People account changes](#people-account-changes). Standalone
 Office mode hides this directory-specific form.

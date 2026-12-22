@@ -361,6 +361,7 @@ for feature in office-permissions directory-writes; do
 done
 install -o root -g root -m 0644 "${SCRIPT_DIR}/web_ca.py" "${ROOTFS}/usr/local/lib/smolofis/web_ca.py"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/shares/standalone.py" "${ROOTFS}/usr/local/lib/smolofis/standalone.py"
+install -o root -g root -m 0644 "${SCRIPT_DIR}/shares/office_files.py" "${ROOTFS}/usr/local/lib/smolofis/office_files.py"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/shares/member.py" \
     "${ROOTFS}/usr/local/lib/smolofis/shared-folders-member.py"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/shares/member_backup.py" \
@@ -410,7 +411,7 @@ for unit in smolofis-admin-worker.service smolofis-console-preview.service \
     smolofis-console-https-preview.service smolofis-console-autostart.service \
     smolofis-console-autostart.timer smolofis-admin-worker.service.d/journal.conf \
     smolofis-console-preview.service.d/audit.conf smolofis-console-preview.service.d/management.conf \
-    smolofis-console-preview.service.d/directory-resolution.conf; do
+    smolofis-console-preview.service.d/directory-resolution.conf smolofis-office-files.service; do
     install -D -o root -g root -m 0644 "${REPO_ROOT}/config/systemd/${unit}" \
         "${ROOTFS}/usr/lib/systemd/system/${unit}"
 done
@@ -490,9 +491,19 @@ if [[ ${PRECACHE_IMAGES} -eq 1 ]]; then
             docker pull --platform "linux/${ARCH}" "${img}"
         done
 
+        # The office file service is built here, not pulled: it is SmolOfis's
+        # own image. It ships disabled; see docs/office-files.md.
+        office_files_image="smolofis-office-files:${VERSION//+/_}"
+        log "  building ${office_files_image} (platform: linux/${ARCH})..."
+        docker build --pull --platform "linux/${ARCH}" -t "${office_files_image}" \
+            -f "${SCRIPT_DIR}/shares/OfficeFiles.Dockerfile" "${SCRIPT_DIR}/shares"
+        printf '%s\n' "${office_files_image}" >> "${ROOTFS}/usr/share/smolofis/images.txt"
+        printf '%s\n' "${office_files_image}" > "${ROOTFS}/usr/share/smolofis/office-files-image"
+
         install -d -m 0755 "${ROOTFS}/usr/share/smolofis"
         log "  exporting images to ${ROOTFS}/usr/share/smolofis/core-images.tar..."
-        docker save "${DOCKER_STACK_IMAGES[@]}" -o "${ROOTFS}/usr/share/smolofis/core-images.tar"
+        docker save "${DOCKER_STACK_IMAGES[@]}" "${office_files_image}" \
+            -o "${ROOTFS}/usr/share/smolofis/core-images.tar"
         chmod 0644 "${ROOTFS}/usr/share/smolofis/core-images.tar"
         log "  pre-cached images bundle: $(du -h "${ROOTFS}/usr/share/smolofis/core-images.tar" | cut -f1)"
     fi
@@ -547,6 +558,7 @@ systemctl --root="${ROOTFS}" enable \
     smolofis-console-autostart.timer \
     smolofis-console-firewall.service \
     smolofis-web-cert.timer \
+    smolofis-office-files.service \
     smolofis-backup.timer \
     smolofis-office-vault.timer \
     smolofis-update-verify.service \
