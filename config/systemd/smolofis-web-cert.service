@@ -1,0 +1,14 @@
+# Keeps the device web CA's console certificate current: reissues it when it
+# expires within 30 days or the LAN addresses changed, and rewrites the tty1
+# banner's fingerprint line, which /etc loses at every boot. Does nothing until
+# an administrator runs "smolofis-admin web-ca init".
+[Unit]
+Description=SmolOfis web certificate renewal
+ConditionPathIsMountPoint=/var/lib/smolofis
+ConditionPathExists=/var/lib/smolofis/web-ca/ca.key
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/smolofis-admin web-ca renew

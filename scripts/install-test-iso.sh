@@ -1166,13 +1166,37 @@ done
 curl -fsSk --max-time 5 --resolve smolofis.local:443:127.0.0.1 https://smolofis.local/ | grep -qx console-lan-probe
 location=$(curl -sS --max-time 5 -o /dev/null -w '%{redirect_url}' -H 'Host: smolofis.local' http://127.0.0.1/console)
 [[ "$location" == https://smolofis.local/console ]]
+# Step 3c: the device web CA. Browsers must trust the route by name and by LAN
+# address, which they request without a server name.
+smolofis-admin web-ca init >/dev/null
+ca=/var/lib/smolofis/web-ca/ca.crt
+lan=$(python3 -I /usr/local/lib/smolofis/web_ca.py status | python3 -c 'import json, sys; print(json.load(sys.stdin)["lan_addresses"][0])')
+for _ in $(seq 1 30); do
+  curl -fsS --max-time 5 --cacert "$ca" --resolve smolofis.local:443:127.0.0.1 https://smolofis.local/ | grep -qx console-lan-probe && break
+  sleep 1
+done
+curl -fsS --max-time 5 --cacert "$ca" --resolve smolofis.local:443:127.0.0.1 https://smolofis.local/ | grep -qx console-lan-probe
+curl -fsS --max-time 5 --cacert "$ca" --connect-to "$lan:443:127.0.0.1:443" "https://$lan/" | grep -qx console-lan-probe
+smolofis-admin web-ca renew | grep -q '"reason": "current"'
+systemctl is-enabled --quiet smolofis-web-cert.timer
+grep -qF "$(cat /var/lib/smolofis/web-ca-public/fingerprint.txt)" /etc/issue.d/50-smolofis-web-ca.issue
 EOF
+fingerprint=$(guest "$FINAL_PASSWORD" "cat /var/lib/smolofis/web-ca-public/fingerprint.txt") || die "no web CA fingerprint"
+trust_page=$(curl -fsS --max-time 10 "http://127.0.0.1:${PROXY_PORT}/trust") || die "/trust did not load"
+grep -qF "SHA-256 ${fingerprint}" <<<"$trust_page" || die "/trust does not show the web CA fingerprint"
+trust_crt=$(curl -fsS --max-time 10 "http://127.0.0.1:${PROXY_PORT}/trust/smolofis-ca.crt") || die "/trust did not serve the CA certificate"
+# The CA directory is root-only (0700), so read the private copy with sudo.
+[[ "$trust_crt" == "$(guest "$FINAL_PASSWORD" "sudo cat /var/lib/smolofis/web-ca/ca.crt")" ]] \
+  || die "/trust served a different certificate"
+log "PASS  the device web CA certificate is trusted by name and LAN address, and /trust serves it with its fingerprint"
 if curl -sS --max-time 5 "http://127.0.0.1:${CONSOLE_PORT}/" >/dev/null 2>&1; then
   die "port 8091 answered a LAN client"
 fi
 guest "$FINAL_PASSWORD" "sudo bash -se" <<'EOF' || die "disabling the LAN console route failed"
 smolofis-admin console-lan disable >/dev/null
 test ! -e /etc/smolofis/console-lan
+rm -rf /var/lib/smolofis/web-ca /var/lib/smolofis/web-ca-public /etc/issue.d/50-smolofis-web-ca.issue \
+  /var/lib/smolofis/coolify/proxy/certs/smolofis-console.* /var/lib/smolofis/coolify/proxy/dynamic/smolofis-console-tls.yaml
 pkill -u nobody -f 'http.server 8091' || true
 rm -rf /run/console-lan-probe
 for _ in $(seq 1 30); do

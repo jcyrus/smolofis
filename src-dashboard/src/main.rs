@@ -123,6 +123,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/state", get(handlers::api_state))
         .route("/api/status", get(handlers::api_status))
         .route("/healthz", get(handlers::healthz))
+        .route("/trust", get(handlers::trust))
+        .route("/trust/{file}", get(handlers::trust_file))
         .route("/assets/app.css", get(handlers::asset_css))
         .route("/assets/fonts/{file}", get(handlers::asset_font))
         .merge(console::routes(config.console_enabled, management_enabled));

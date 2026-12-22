@@ -61,10 +61,31 @@ sudo smolofis-admin console-lan disable
   origins, for example `https://smolofis.local` and `https://192.168.1.254`,
   and keep the `ts.net` origin. Then run `console-enroll` again, because
   enrollment binds the configuration file.
-- Until the device web CA (step 3c of the [office access plan](office-access-plan.md))
-  issues a certificate, Traefik serves its default self-signed certificate,
-  and browsers warn. Do not ask staff to click through that warning; wait for
-  3c.
+- Browsers trust the route once the device web CA exists and each device
+  trusts it. Without it, Traefik serves a self-signed certificate and
+  browsers warn; do not ask staff to click through that warning.
+
+### Device web CA
+
+```bash
+sudo smolofis-admin web-ca init     # once: creates the CA and the first certificate
+sudo smolofis-admin web-ca status   # fingerprint, names and expiry
+sudo smolofis-admin web-ca issue    # reissue now, for example after a rename
+```
+
+- The CA lives in `/var/lib/smolofis/web-ca/` (root, `0700`). Its name
+  constraints permit only `smolofis.local`, `<hostname>.local` and private
+  IPv4 addresses, so a copied key cannot impersonate other sites. A hostname
+  change needs a new CA: remove `/var/lib/smolofis/web-ca` and
+  `/var/lib/smolofis/web-ca-public`, run `init`, and install the new CA on
+  every device.
+- The certificate (397 days) names `smolofis.local`, `<hostname>.local` and
+  the current LAN addresses. `smolofis-web-cert.timer` renews it at boot and
+  daily when it expires within 30 days or an address changed.
+- Devices install the CA from `http://<this server>/trust`. Before
+  installing, compare the fingerprint on that page with `web-ca status`, the
+  `show` output, or the server's login screen.
+- HSTS stays off: Gitea and Coolify still use plain HTTP on the same host.
 
 ## Prerequisites before an isolated VM trial
 
