@@ -13,6 +13,7 @@
 #   systemd-ask-password 'Office admin password:' | sudo smolofis-admin console-enroll username
 #   sudo smolofis-admin console-status|console-lock
 #   sudo smolofis-admin console-lan enable|disable|status   # console over LAN HTTPS via Traefik
+#   sudo smolofis-admin web-ca init|issue|renew|status      # the device web CA for LAN HTTPS
 #   sudo smolofis-admin console-audit-init|console-audit-archive
 #   sudo smolofis-admin directory-prepare|directory-status
 
@@ -104,6 +105,22 @@ provision_coolify() {
             $settings->save();
         }
     ' >/dev/null
+}
+
+readonly WEB_CA=/usr/local/lib/smolofis/web_ca.py
+readonly WEB_CA_FINGERPRINT=/var/lib/smolofis/web-ca-public/fingerprint.txt
+
+# The tty1 login banner shows the CA fingerprint, so an administrator at the
+# machine can confirm what /trust handed out. /etc is rebuilt every boot, and
+# smolofis-web-cert.service rewrites this at boot.
+web_ca_banner() {
+    local issue=/etc/issue.d/50-smolofis-web-ca.issue fp
+    if fp="$(grep -Ex '([0-9A-F]{2}:){31}[0-9A-F]{2}' "${WEB_CA_FINGERPRINT}" 2>/dev/null)"; then
+        install -d -m 0755 /etc/issue.d
+        printf '  trust     http://\\4/trust  --  web CA SHA-256\n            %s\n\n' "${fp}" > "${issue}"
+    else
+        rm -f "${issue}"
+    fi
 }
 
 # console_lan enable|disable|status: serve the enrolled console to Traefik for
@@ -247,6 +264,16 @@ case "${1:-}" in
         fi
         exec /usr/local/bin/smolofis-panel --auth-audit-archive "${LOCAL_AUDIT_BASE}/events.jsonl" "${LOCAL_AUDIT_BASE}/archives"
         ;;
+    web-ca)
+        [[ $# -eq 2 ]] || die "usage: smolofis-admin web-ca {init|issue|renew|status}"
+        case "$2" in
+            init) python3 -I "${WEB_CA}" init && python3 -I "${WEB_CA}" issue ;;
+            issue|renew|status) python3 -I "${WEB_CA}" "$2" ;;
+            *) die "usage: smolofis-admin web-ca {init|issue|renew|status}" ;;
+        esac
+        web_ca_banner
+        exit 0
+        ;;
     console-lan)
         [[ $# -eq 2 ]] || die "usage: smolofis-admin console-lan {enable|disable|status}"
         console_lan "$2"
@@ -296,6 +323,9 @@ case "${1:-}" in
         echo "Initial logins. If a password was changed in the app, these no longer apply."
         printf 'Gitea    (port 3000)  %s / %s\n' "${SMOLOFIS_ADMIN_USER}" "${GITEA_ADMIN_PASSWORD}"
         printf 'Coolify  (port 8000)  %s / %s\n' "${SMOLOFIS_ADMIN_EMAIL}" "${COOLIFY_ADMIN_PASSWORD}"
+        if [[ -s "${WEB_CA_FINGERPRINT}" ]]; then
+            printf 'Web CA   SHA-256      %s (compare with http://<this server>/trust)\n' "$(cat "${WEB_CA_FINGERPRINT}")"
+        fi
         ;;
     timezone)
         zone="${2:-}"
@@ -307,7 +337,7 @@ case "${1:-}" in
         log "time zone is ${zone}; nightly backups now run around 03:00 local time"
         ;;
     *)
-        echo "usage: smolofis-admin provision|show|timezone <zone>|directory-prepare|directory-status|console-enroll <username>|console-status|console-lock|console-operation-status <operation-id>|console-operation-list|console-job-init|console-job-run|console-job-status <operation-id>|console-job-list|console-job-recover|console-access-check|console-setup-check|console-audit-init|console-audit-archive" >&2
+        echo "usage: smolofis-admin provision|show|timezone <zone>|directory-prepare|directory-status|console-enroll <username>|console-status|console-lock|console-operation-status <operation-id>|console-operation-list|console-job-init|console-job-run|console-job-status <operation-id>|console-job-list|console-job-recover|console-access-check|console-setup-check|console-audit-init|console-audit-archive|console-lan <enable|disable|status>|web-ca <init|issue|renew|status>" >&2
         echo "       smolofis-admin console-job-offboarding-{plan,status,record} <operation-id>" >&2
         echo "       smolofis-admin console-job-offboarding-begin <operation-id> <smb|gitea> [retry-id]" >&2
         echo "       smolofis-admin console-job-offboarding-run <operation-id> <smb|gitea> [retry-id]" >&2

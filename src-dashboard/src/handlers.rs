@@ -99,6 +99,58 @@ struct LandingTemplate {
     coolify_port: u16,
 }
 
+/// The device web CA's public files, written by `smolofis-admin web-ca`.
+const WEB_CA_PUBLIC: &str = "web-ca-public";
+
+/// GET /trust: how to install the device web CA, with its fingerprint.
+#[derive(Template)]
+#[template(path = "trust.html")]
+struct TrustTemplate {
+    fingerprint: Option<String>,
+}
+
+fn web_ca_file(state: &AppState, name: &str) -> Option<Vec<u8>> {
+    let base = state.config.data_path.as_deref()?.join(WEB_CA_PUBLIC);
+    std::fs::read(base.join(name)).ok()
+}
+
+/// A SHA-256 fingerprint as `AA:BB:...`, or nothing if the file is not one.
+fn parse_fingerprint(raw: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(raw).ok()?.trim();
+    let pairs: Vec<&str> = text.split(':').collect();
+    (pairs.len() == 32
+        && pairs
+            .iter()
+            .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit())))
+    .then(|| text.to_ascii_uppercase())
+}
+
+pub async fn trust(State(state): State<Arc<AppState>>) -> Response {
+    let fingerprint =
+        web_ca_file(&state, "fingerprint.txt").and_then(|raw| parse_fingerprint(&raw));
+    render(TrustTemplate { fingerprint }.render())
+}
+
+/// GET /trust/{file}: the CA certificate or the Apple configuration profile.
+pub async fn trust_file(State(state): State<Arc<AppState>>, Path(file): Path<String>) -> Response {
+    let content_type = match file.as_str() {
+        "smolofis-ca.crt" => "application/x-x509-ca-cert",
+        "smolofis-ca.mobileconfig" => "application/x-apple-aspen-config",
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    match web_ca_file(&state, &file) {
+        Some(body) => (
+            [
+                (header::CONTENT_TYPE, content_type),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            body,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 /// Whether the requester may see host telemetry.
 ///
 /// Full access needs a loopback TCP peer (an SSH tunnel, a local tool, the
@@ -349,6 +401,20 @@ pub(crate) fn fmt_uptime(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fingerprints_must_be_sha256_hex_pairs() {
+        let good = (0..32)
+            .map(|i| format!("{i:02x}"))
+            .collect::<Vec<_>>()
+            .join(":");
+        assert_eq!(
+            parse_fingerprint(format!("{good}\n").as_bytes()),
+            Some(good.to_ascii_uppercase())
+        );
+        assert_eq!(parse_fingerprint(b"<script>"), None);
+        assert_eq!(parse_fingerprint(&good.as_bytes()[..good.len() - 3]), None);
+    }
+
     use super::*;
 
     use axum::routing::get;

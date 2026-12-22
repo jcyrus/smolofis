@@ -356,6 +356,7 @@ for unit in smolofis-admin-worker.service smolofis-console-preview.service; do
     install -D -o root -g root -m 0644 "${REPO_ROOT}/config/systemd/${unit}.d/office-permissions.conf" \
         "${ROOTFS}/usr/lib/smolofis/office-permissions/${unit}.conf"
 done
+install -o root -g root -m 0644 "${SCRIPT_DIR}/web_ca.py" "${ROOTFS}/usr/local/lib/smolofis/web_ca.py"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/shares/standalone.py" "${ROOTFS}/usr/local/lib/smolofis/standalone.py"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/shares/member.py" \
     "${ROOTFS}/usr/local/lib/smolofis/shared-folders-member.py"
@@ -396,6 +397,8 @@ install -o root -g root -m 0644 \
     "${REPO_ROOT}/config/systemd/smolofis-identity-save.path" \
     "${REPO_ROOT}/config/systemd/smolofis-directory.service" \
     "${REPO_ROOT}/config/systemd/smolofis-console-firewall.service" \
+    "${REPO_ROOT}/config/systemd/smolofis-web-cert.service" \
+    "${REPO_ROOT}/config/systemd/smolofis-web-cert.timer" \
     "${ROOTFS}/etc/systemd/system/"
 
 # Install the private console units as image defaults so local preview overrides
@@ -540,6 +543,7 @@ systemctl --root="${ROOTFS}" enable \
     smolofis-tailscale-connect.service \
     smolofis-console-autostart.timer \
     smolofis-console-firewall.service \
+    smolofis-web-cert.timer \
     smolofis-backup.timer \
     smolofis-office-vault.timer \
     smolofis-update-verify.service \

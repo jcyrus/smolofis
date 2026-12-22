@@ -263,26 +263,40 @@ remains available with two-factor authentication.
 The directory CA cannot issue certificates on the device, and LAN web trust
 should be a separate scope anyway.
 
-- [ ] Add `smolofis-admin web-ca init`. It creates an ECDSA P-256 CA in
-      `/var/lib/smolofis/web-ca/` (root, `0700`), valid 10 years, with X.509
-      **Name Constraints** limited to `smolofis.local`, the appliance's
-      hostname and its LAN addresses. A copied CA key cannot sign
-      certificates for any other site.
-- [ ] Add `smolofis-admin web-ca issue`. It issues a 397-day leaf certificate
-      for those names, writes it with its key to the Coolify proxy certificate
-      directory, and registers it in `smolofis-console.yaml` under
-      `tls.certificates`.
-- [ ] Add `smolofis-web-cert.timer` (daily). It reissues when the leaf
-      certificate is within 30 days of expiry or the LAN addresses changed.
-- [ ] Serve `GET /trust` on HTTP: the CA certificate as `.crt`, a `.mobileconfig`
-      profile for iPhone, iPad and macOS, and installation steps for Windows,
-      macOS, iOS, Android and ChromeOS. Show the CA's SHA-256 fingerprint on
-      the page.
-- [ ] Print the same fingerprint in `sudo smolofis-admin show` and on the tty1
-      login banner, so an administrator can check that the downloaded
-      certificate is genuine.
-- [ ] HSTS stays off while Gitea and Coolify are still plain HTTP on the same
+- [x] `smolofis-admin web-ca init` creates an ECDSA P-256 CA in
+      `/var/lib/smolofis/web-ca/` (root, `0700`), valid 10 years, and issues
+      the first certificate. Its critical X.509 **Name Constraints** permit
+      only `smolofis.local`, `<hostname>.local` and the private IPv4 ranges
+      `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16`, so a copied CA key
+      cannot sign certificates for any public site. The private ranges stand
+      in for "its LAN addresses": they are fixed at init, and DHCP can move
+      the appliance without making the CA useless.
+- [x] `smolofis-admin web-ca issue` issues a 397-day certificate for those
+      names and the current LAN addresses, writes it to
+      `coolify/proxy/certs/`, and registers it in its own Traefik file,
+      `dynamic/smolofis-console-tls.yaml`, as the default certificate.
+      Browsers send no server name for `https://<IP>`, so only the default
+      certificate can answer them. The file records the serial, so Traefik
+      reloads on every reissue.
+- [x] `smolofis-web-cert.timer` (at boot and daily) runs `web-ca renew`. It
+      reissues when the certificate expires within 30 days or the LAN
+      addresses changed.
+- [x] `GET /trust` on HTTP serves the CA certificate, a `.mobileconfig`
+      profile, installation steps for Windows, macOS, iOS, Android, ChromeOS
+      and Firefox, and the CA's SHA-256 fingerprint.
+- [x] The same fingerprint appears in `sudo smolofis-admin show`, in `web-ca
+      status`, and on the tty1 login banner (`/etc/issue.d`, rewritten at
+      boot).
+- [x] HSTS stays off while Gitea and Coolify are still plain HTTP on the same
       host (see [private access](admin-private-access.md)).
+- [x] Name constraints were checked with OpenSSL 3.5: a certificate for
+      `example.com` or `8.8.8.8` signed with the real CA key fails
+      verification. The install test checks, after the signed update, that
+      the route verifies by name and by LAN address with only the CA as
+      trust anchor, and that `/trust` serves the same certificate and
+      fingerprint.
+- [ ] Install the CA on real Windows, macOS, iOS and Android devices and sign
+      in to the console over LAN HTTPS.
 
 ### 3d. Recovery sign-in when the directory is down
 

@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily SmolOfis web certificate renewal
+ConditionPathIsMountPoint=/var/lib/smolofis
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1d
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target
