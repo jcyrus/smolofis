@@ -216,18 +216,24 @@ remains available with two-factor authentication.
 
 ### 3a. Accept more than one origin
 
-`src-dashboard/src/auth.rs` holds a single `origin`, and enrollment binds it.
-
-- [ ] Change the auth configuration to `origins: [..]`. Keep reading the
-      legacy `origin` string as a one-element list.
-- [ ] `same_origin` and the Host check accept any configured origin. Cookies
-      stay `Secure; HttpOnly; SameSite=Strict`; plain-HTTP origins remain
-      refused outside tests.
-- [ ] Enrollment state v3 binds the sorted origin set. A v2 enrollment stays
-      valid for its single origin until `smolofis-admin console-enroll` is run
-      again.
-- [ ] `transport::private_host` keeps validating the tailnet entry. The LAN
-      entries are `https://smolofis.local` and `https://<each LAN IPv4>`.
+- [x] The auth configuration takes `origins: [..]` and still reads the legacy
+      `origin` string as a one-element list
+      ([admin sign-in](admin-sign-in.md)). Done 2026-12-22.
+- [x] The Host check accepts any configured origin's host. A form's Origin must
+      be the origin of the host it was sent to, so one console address cannot
+      submit to another. Cookies stay `Secure; HttpOnly; SameSite=Strict`, and
+      HTTP and HTTPS origins cannot be mixed.
+- [x] Enrollment: no new state version is needed. Enrollment already binds the
+      SHA-256 digest of the whole configuration file, so changing the origin
+      list requires `smolofis-admin console-enroll` again, and an existing
+      enrollment stays valid until the file changes.
+- [x] The private Tailscale transport and the setup check use the single origin
+      under `ts.net`. A list with no `ts.net` origin, or more than one, is
+      refused for the private transport.
+- [ ] The LAN entries (`https://smolofis.local` and `https://<LAN IPv4>`)
+      are only useful once 3b routes them to the backend and 3c gives them a
+      trusted certificate. Until then, keep the appliance on its single
+      `ts.net` origin.
 
 ### 3b. Reach the backend from Traefik
 

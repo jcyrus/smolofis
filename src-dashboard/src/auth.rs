@@ -31,11 +31,42 @@ const ABSOLUTE: Duration = Duration::from_secs(28800);
 const DIRECTORY_TIMEOUT: Duration = Duration::from_secs(5);
 const CAPACITY: usize = 256;
 
+const MAX_ORIGINS: usize = 8;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileConfig {
-    origin: String,
+    #[serde(default)]
+    origin: Option<String>,
+    #[serde(default)]
+    origins: Option<Vec<String>>,
     directory: DirectoryConfig,
+}
+
+/// The configured console origins: `origins` (a list), or the legacy single
+/// `origin`. Exactly one of the two must be present. Enrollment binds the
+/// configuration file's digest, so a changed list needs a new enrollment.
+pub(crate) fn configured_origins(
+    origin: Option<String>,
+    origins: Option<Vec<String>>,
+) -> anyhow::Result<Vec<String>> {
+    let list = match (origin, origins) {
+        (Some(origin), None) => vec![origin],
+        (None, Some(origins)) => origins,
+        _ => anyhow::bail!("set either origin or origins in the authentication configuration"),
+    };
+    anyhow::ensure!(
+        !list.is_empty() && list.len() <= MAX_ORIGINS,
+        "configure between 1 and {MAX_ORIGINS} console origins"
+    );
+    let mut sorted = list.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    anyhow::ensure!(
+        sorted.len() == list.len(),
+        "console origins must be distinct"
+    );
+    Ok(list)
 }
 
 #[derive(Clone)]
@@ -79,8 +110,9 @@ struct Store {
 pub struct Auth {
     audit: Option<crate::audit::Audit>,
     enrollment: Option<crate::enrollment::Gate>,
-    origin: String,
-    authority: String,
+    /// Canonical origins and their `host[:port]` authorities, index-aligned.
+    origins: Vec<String>,
+    authorities: Vec<String>,
     secure: bool,
     directory: Arc<dyn Directory>,
     store: Mutex<Store>,
@@ -138,7 +170,10 @@ impl Auth {
             crate::enrollment::require_trusted_file(&config.directory.reader_password_file)?;
         }
         let directory = Arc::new(AdDirectory::new(config.directory)?);
-        let mut auth = Self::new(config.origin, directory)?;
+        let mut auth = Self::new(
+            configured_origins(config.origin, config.origins)?,
+            directory,
+        )?;
         if let Some(path) = std::env::var_os("SMOLOFIS_AUDIT_FILE") {
             auth.audit = Some(crate::audit::Audit::open(Path::new(&path))?);
         }
@@ -148,35 +183,48 @@ impl Auth {
         Ok(Arc::new(auth))
     }
 
-    fn new(origin: String, directory: Arc<dyn Directory>) -> anyhow::Result<Self> {
-        let url = url::Url::parse(&origin)?;
+    fn new(origins: Vec<String>, directory: Arc<dyn Directory>) -> anyhow::Result<Self> {
+        let origins = configured_origins(None, Some(origins))?;
+        let mut authorities = Vec::with_capacity(origins.len());
+        let mut schemes = Vec::with_capacity(origins.len());
+        for origin in &origins {
+            let url = url::Url::parse(origin)?;
+            anyhow::ensure!(
+                url.origin().ascii_serialization() == *origin
+                    && matches!(url.scheme(), "https" | "http"),
+                "auth origin must be a canonical HTTP(S) origin without a trailing slash"
+            );
+            let local = url.host_str().is_some_and(|host| {
+                host == "localhost"
+                    || host
+                        .trim_matches(['[', ']'])
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+            });
+            anyhow::ensure!(
+                url.scheme() == "https" || local,
+                "HTTP auth is restricted to local development"
+            );
+            authorities.push(
+                origin
+                    .split_once("://")
+                    .context("missing auth origin scheme")?
+                    .1
+                    .to_owned(),
+            );
+            schemes.push(url.scheme() == "https");
+        }
+        // Cookies are either all Secure or none, so the schemes must agree.
         anyhow::ensure!(
-            url.origin().ascii_serialization() == origin
-                && matches!(url.scheme(), "https" | "http"),
-            "auth origin must be a canonical HTTP(S) origin without a trailing slash"
+            schemes.iter().all(|&https| https == schemes[0]),
+            "console origins must all use HTTPS, or all be local HTTP"
         );
-        let local = url.host_str().is_some_and(|host| {
-            host == "localhost"
-                || host
-                    .trim_matches(['[', ']'])
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        });
-        anyhow::ensure!(
-            url.scheme() == "https" || local,
-            "HTTP auth is restricted to local development"
-        );
-        let authority = origin
-            .split_once("://")
-            .context("missing auth origin scheme")?
-            .1
-            .to_owned();
         Ok(Self {
             audit: None,
             enrollment: None,
-            secure: url.scheme() == "https",
-            origin,
-            authority,
+            secure: schemes[0],
+            origins,
+            authorities,
             directory,
             store: Mutex::new(Store {
                 sessions: HashMap::new(),
@@ -201,8 +249,24 @@ impl Auth {
         );
     }
 
+    /// The request's Origin is a configured origin, and it is the origin of the
+    /// host the request was sent to: a page served from one console address
+    /// cannot submit to another.
     fn same_origin(&self, headers: &HeaderMap) -> bool {
-        headers.get(header::ORIGIN).and_then(|h| h.to_str().ok()) == Some(&self.origin)
+        let origin = headers.get(header::ORIGIN).and_then(|h| h.to_str().ok());
+        let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+        match (origin, host) {
+            (Some(origin), Some(host)) => self
+                .origins
+                .iter()
+                .zip(&self.authorities)
+                .any(|(known, authority)| known == origin && authority == host),
+            _ => false,
+        }
+    }
+
+    fn known_host(&self, host: Option<&str>) -> bool {
+        host.is_some_and(|host| self.authorities.iter().any(|authority| authority == host))
     }
 
     fn allow_attempt(&self, username: &str) -> bool {
@@ -335,8 +399,23 @@ impl Auth {
         );
         self.generation()
             .map_err(|_| anyhow::anyhow!("local enrollment is locked or unavailable"))?;
-        Ok(&self.origin)
+        tailnet_origin(&self.origins)
     }
+}
+
+/// Tailscale Serve publishes exactly one origin: the node's MagicDNS name.
+fn tailnet_origin(origins: &[String]) -> anyhow::Result<&str> {
+    let mut tailnet = origins
+        .iter()
+        .filter(|origin| crate::transport::private_host(origin).is_ok());
+    let origin = tailnet
+        .next()
+        .context("no console origin is this node's MagicDNS name under ts.net")?;
+    anyhow::ensure!(
+        tailnet.next().is_none(),
+        "configure only one console origin under ts.net"
+    );
+    Ok(origin)
 }
 
 pub async fn verify_first_admin(
@@ -404,12 +483,12 @@ pub async fn guard(
     if request.uri().path() == "/healthz" && request.method() == Method::GET {
         return next.run(request).await;
     }
-    if request
-        .headers()
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok())
-        != Some(&auth.authority)
-    {
+    if !auth.known_host(
+        request
+            .headers()
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok()),
+    ) {
         return StatusCode::MISDIRECTED_REQUEST.into_response();
     }
     let path = request.uri().path();
@@ -752,7 +831,7 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let origin = format!("http://{}", listener.local_addr().unwrap());
             let directory = Arc::new(FakeDirectory::ready());
-            let auth = Arc::new(Auth::new(origin.clone(), directory.clone()).unwrap());
+            let auth = Arc::new(Auth::new(vec![origin.clone()], directory.clone()).unwrap());
             let app = Router::new()
                 .route("/", get(|| async { "private" }))
                 .route("/api/state", get(crate::handlers::api_state))
@@ -1025,7 +1104,7 @@ mod tests {
             }
             let original_length = std::fs::metadata(&path).unwrap().len();
             let mut auth = Auth::new(
-                "http://127.0.0.1:8090".into(),
+                vec!["http://127.0.0.1:8090".into()],
                 Arc::new(FakeDirectory::ready()),
             )
             .unwrap();
@@ -1034,6 +1113,7 @@ mod tests {
             let csrf = "a".repeat(64);
             let mut headers = HeaderMap::new();
             headers.insert(header::ORIGIN, "http://127.0.0.1:8090".parse().unwrap());
+            headers.insert(header::HOST, "127.0.0.1:8090".parse().unwrap());
             headers.insert(
                 header::COOKIE,
                 format!("{LOGIN_COOKIE}={csrf}").parse().unwrap(),
@@ -1205,10 +1285,11 @@ mod tests {
         directory.2 = Some(LoginGate::default());
         let directory = Arc::new(directory);
         let origin = "http://127.0.0.1:8091";
-        let auth = Arc::new(Auth::new(origin.to_owned(), directory.clone()).unwrap());
+        let auth = Arc::new(Auth::new(vec![origin.to_owned()], directory.clone()).unwrap());
         let csrf = "a".repeat(64);
         let mut headers = HeaderMap::new();
         headers.insert(header::ORIGIN, origin.parse().unwrap());
+        headers.insert(header::HOST, "127.0.0.1:8091".parse().unwrap());
         headers.insert(
             header::COOKIE,
             format!("{LOGIN_COOKIE}={csrf}").parse().unwrap(),
@@ -1321,6 +1402,76 @@ mod tests {
     }
 
     #[test]
+    fn origin_list_accepts_the_legacy_key_and_bounds_the_list() {
+        let one = |s: &str| Some(vec![s.to_owned()]);
+        assert_eq!(
+            configured_origins(Some("https://a.test".into()), None).unwrap(),
+            vec!["https://a.test"]
+        );
+        assert_eq!(
+            configured_origins(None, one("https://a.test"))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(configured_origins(Some("https://a.test".into()), one("https://b.test")).is_err());
+        assert!(configured_origins(None, None).is_err());
+        assert!(configured_origins(None, Some(vec![])).is_err());
+        let many = (0..9).map(|i| format!("https://o{i}.test")).collect();
+        assert!(configured_origins(None, Some(many)).is_err());
+        let twice = vec!["https://a.test".to_owned(), "https://a.test".to_owned()];
+        assert!(configured_origins(None, Some(twice)).is_err());
+    }
+
+    #[test]
+    fn several_origins_bind_each_origin_to_its_own_host() {
+        let directory = Arc::new(FakeDirectory::ready());
+        let lan = "https://smolofis.local";
+        let tailnet = "https://smolofis.example.ts.net";
+        let ip = "https://192.168.1.254";
+        let auth = Auth::new(
+            vec![tailnet.into(), lan.into(), ip.into()],
+            directory.clone(),
+        )
+        .unwrap();
+        assert!(auth.secure);
+        let request = |origin: &str, host: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ORIGIN, origin.parse().unwrap());
+            headers.insert(header::HOST, host.parse().unwrap());
+            headers
+        };
+        assert!(auth.same_origin(&request(lan, "smolofis.local")));
+        assert!(auth.same_origin(&request(ip, "192.168.1.254")));
+        assert!(auth.same_origin(&request(tailnet, "smolofis.example.ts.net")));
+        // A page from one console address cannot submit to another.
+        assert!(!auth.same_origin(&request(lan, "192.168.1.254")));
+        assert!(!auth.same_origin(&request("https://evil.test", "smolofis.local")));
+        let mut no_host = HeaderMap::new();
+        no_host.insert(header::ORIGIN, lan.parse().unwrap());
+        assert!(!auth.same_origin(&no_host));
+        assert!(auth.known_host(Some("smolofis.local")));
+        assert!(auth.known_host(Some("192.168.1.254")));
+        assert!(!auth.known_host(Some("192.168.1.17")));
+        assert!(!auth.known_host(None));
+        // Secure and non-secure cookies cannot be mixed.
+        assert!(Auth::new(vec![lan.into(), "http://127.0.0.1:8091".into()], directory).is_err());
+    }
+
+    #[test]
+    fn the_private_transport_uses_the_single_tailnet_origin() {
+        let lan = "https://smolofis.local".to_owned();
+        let tailnet = "https://smolofis.tail72ba9d.ts.net".to_owned();
+        assert_eq!(
+            tailnet_origin(&[lan.clone(), tailnet.clone()]).unwrap(),
+            tailnet
+        );
+        assert!(tailnet_origin(std::slice::from_ref(&lan)).is_err());
+        let other = "https://other.tail72ba9d.ts.net".to_owned();
+        assert!(tailnet_origin(&[tailnet, other]).is_err());
+    }
+
+    #[test]
     fn origin_and_throttling_are_bounded() {
         let directory = Arc::new(FakeDirectory::ready());
         for origin in [
@@ -1329,9 +1480,9 @@ mod tests {
             "https://user@office.test",
             "https://office.test/path",
         ] {
-            assert!(Auth::new(origin.into(), directory.clone()).is_err());
+            assert!(Auth::new(vec![origin.into()], directory.clone()).is_err());
         }
-        let auth = Auth::new("https://office.test".into(), directory).unwrap();
+        let auth = Auth::new(vec!["https://office.test".into()], directory).unwrap();
         for _ in 0..5 {
             assert!(auth.allow_attempt("Admin"));
         }
