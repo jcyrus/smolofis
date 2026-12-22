@@ -21,6 +21,9 @@ Proven:
   image and unit serve again, with the same machine account, after a signed
   A/B update and after a rollback. Passed on BIOS and UEFI in CI run
   50747416398;
+- in the [migration lab](#migration-lab): prepare, refusal while groups
+  are empty, cutover with access to files from before the migration, exact
+  rollback of modes and ACLs, and a second cutover;
 - with the native macOS SMB client (macOS 27.3, 2026-12-22,
   [macOS check](#native-macos-check)): editors create, read and delete on an
   SMB 3.1.1 session with encryption required (AES-128-GCM), viewers read but
@@ -32,8 +35,10 @@ Not yet proven:
 - the native Windows client against this service. M4 proved Windows 11
   against a member on a separate machine; this needs a Windows machine on the
   lab or appliance network;
-- the migration from the standalone server (`office-migrate apply` does not
-  exist yet).
+- the migration on an installed appliance. The [migration lab](#migration-lab)
+  proves prepare, cutover, rollback and a second cutover against a
+  standalone server shaped like a real appliance's; the install test does not
+  run it yet.
 
 ## Configuration
 
@@ -111,8 +116,70 @@ proposed `office-files.json`, the directory groups to create, and a warning for
 each share that people reach through a shared login.
 
 The standalone server and the office file service cannot both listen on the
-same address. Stop the standalone container before starting the service on
-its address.
+same address. Use the migration below instead of starting the service by hand
+on an appliance that still runs the standalone server.
+
+## Migrating from the standalone server
+
+Each step is a dry run that reports what it would do unless you add
+`--confirm`. People keep their share addresses: the member serves the same
+share names from the same address and folders.
+
+1. **Prepare** (no interruption):
+
+   ```bash
+   sudo smolofis-admin office-migrate prepare            # review
+   sudo smolofis-admin office-migrate prepare --confirm
+   ```
+
+   This creates the planned directory groups (for example `Office Editors`,
+   `Office Viewers`, `Public Editors`) and adds them to
+   `/etc/smolofis/managed-groups.json`, so the console may manage their
+   members. It writes the proposal to `/etc/smolofis/office-files.pending.json`
+   and joins the member. The standalone server keeps serving. Edit the pending
+   file before cutover to change share groups or hosts, then run prepare again.
+   The service does not start from the pending file, so a reboot cannot start
+   it next to the standalone server.
+
+2. **Give people access.** Create a personal directory account for each person
+   in the console's People page and add them to the share groups. Membership
+   changes in the console also need its `directory-writes.conf` opt-in
+   ([admin UI plan](admin-ui-plan.md)). Without it, use
+   `sudo samba-tool group addmembers "Office Editors" <user> --configfile=/var/lib/smolofis/directory/domain/etc/smb.conf`.
+   The shared standalone login does not carry over.
+
+3. **Cut over** during a maintenance window:
+
+   ```bash
+   sudo smolofis-admin office-migrate cutover            # review the access each share will have
+   sudo smolofis-admin office-migrate cutover --confirm
+   ```
+
+   Cutover refuses while a share would have nobody with access, or nobody who
+   can write (override with `--allow-empty-groups`). It backs up the standalone
+   container's settings, its `smb.conf` and the mode and POSIX ACLs of every
+   file in the shares to `/var/lib/smolofis/office-files/migration/<time>/`.
+   Then it stops the standalone container and turns off its restart policy,
+   grants the share groups on the files already in each share, moves the
+   pending file to `office-files.json` and starts the service. If the member
+   does not serve with a trusted directory connection within two minutes, it
+   rolls back on its own.
+
+4. **Roll back** if needed:
+
+   ```bash
+   sudo smolofis-admin office-migrate rollback --confirm
+   ```
+
+   This stops the member and moves `office-files.json` back to the pending
+   file. It restores the files' modes and ACLs from the backup, then starts the
+   standalone container with its original restart policy. Files created after
+   cutover stay. The standalone accounts and passwords come back unchanged,
+   because cutover only stops that container.
+
+Clients reconnect after cutover and after rollback. A Mac user who signs in but
+is not in a share's groups sees "Operation timed out"
+([native macOS check](#native-macos-check)).
 
 ## Local lab
 
@@ -128,6 +195,24 @@ Samba AD directory with three people and three groups, then runs
 shares the Docker socket. Lab state lives under `/var/lib/smolofis-office-lab`
 on the Docker host, inside the OrbStack VM on macOS, because folders shared
 from macOS do not support POSIX ACLs.
+
+### Migration lab
+
+```bash
+scripts/dev/office-migrate-lab.sh        # run every check, clean up
+scripts/dev/office-migrate-lab.sh keep   # leave the lab running
+scripts/dev/office-migrate-lab.sh down   # remove a kept lab
+```
+
+It runs a standalone server like a real appliance's: one shared `office`
+login, an encrypted Office share limited to one client host, and Public for
+guests. It seeds files as `office` and makes Office private to its owner.
+Then it runs `office_files.py migrate-*` unchanged and checks each step: the
+standalone server serves through prepare, cutover refuses empty groups,
+viewers read the old files only through the new group grants, the old login
+is refused after cutover and works again after rollback, and modes and ACLs
+match the pre-cutover snapshot. The lab removes production-named containers
+only when they are on its own network.
 
 ### Native macOS check
 

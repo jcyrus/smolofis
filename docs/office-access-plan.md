@@ -159,22 +159,28 @@ only this appliance uses.
 
 ### 2c. Migrate to the directory-backed file service
 
-- [ ] Package the member as a container on the appliance: host network, bound
-      to `192.168.1.17:445` only, `/var/lib/smolofis/standalone-smb/office`
-      and `public` mounted at their current share paths so UNC addresses do not
-      change.
+- [x] Package the member as a container on the appliance (`docs/office-files.md`):
+      host network, bound to the standalone address only, with the standalone
+      share folders mounted so UNC addresses do not change. Proven across a
+      signed update and a rollback in the BIOS and UEFI install tests, and
+      with the native macOS client in the lab.
+- [x] `smolofis-admin office-migrate plan`, a read-only proposal from the
+      standalone `smb.conf`.
+- [x] `smolofis-admin office-migrate prepare|cutover|rollback`, each a dry run
+      without `--confirm`. The appliance's only standalone account is the
+      shared `office` login, so the migration does not create personal
+      accounts: prepare creates and approves the share groups, stages the
+      configuration and joins; people get accounts and group membership in
+      People; cutover backs up, grants the groups on existing files, stops the
+      standalone container and starts the member, rolling back on failure.
+      Proven in `scripts/dev/office-migrate-lab.sh`.
 - [ ] Point `/etc/smolofis/shared-folders-ssh.json` at the member's local SSH
-      endpoint and pin its host key, using the existing pinned-SSH transport.
-      Keep the worker's cgroup network restriction proven in M4.
-- [ ] Add `smolofis-admin office-migrate plan`, a read-only command. It lists
-      each standalone account, the directory account it will become, and the
-      group memberships derived from the current `valid users`, `write list`
-      and `read list`.
-- [ ] Add `smolofis-admin office-migrate apply --confirm`. It takes a
-      standalone backup, creates the missing directory accounts with
-      must-change-password set, grants the planned groups, maps file
-      ownership by account name, stops standalone Samba and starts the member.
-      On failure it restores the standalone container and its configuration.
+      endpoint and pin its host key, using the existing pinned-SSH transport,
+      so Shared Folders manages the member. Keep the worker's cgroup network
+      restriction proven in M4.
+- [ ] Native Windows check against the member (needs a Windows machine).
+- [ ] Run the migration on the appliance: prepare, add people, cut over in a
+      maintenance window.
 - [ ] Hand each person a one-time password through the console's account reset
       (no new code).
 

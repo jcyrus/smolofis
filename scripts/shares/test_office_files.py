@@ -114,3 +114,84 @@ class MigrationPlanTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class MigrationApplyTests(unittest.TestCase):
+    """migrate-prepare, migrate-cutover and the ACL snapshot, without Docker or a directory."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        import office_files
+        self.of = office_files
+        self.root = Path(tempfile.mkdtemp())
+        etc, data = self.root / 'etc', self.root / 'data'
+        (etc / 'standalone-smb').mkdir(parents=True)
+        for share in ('office', 'public'):
+            (data / 'standalone-smb' / share).mkdir(parents=True)
+        (etc / 'directory-plan.json').write_text(
+            '{"version":1,"dns_domain":"office.smolofis.internal","short_domain":"SMOLOFIS",'
+            '"hostname":"smolofis-dc","address":"192.168.1.254"}')
+        patches = {
+            'ETC': etc, 'DATA': data, 'CONFIG': etc / 'office-files.json',
+            'PENDING': etc / 'office-files.pending.json', 'PLAN': etc / 'directory-plan.json',
+            'MANAGED_GROUPS': etc / 'managed-groups.json', 'RENDERED': etc / 'office-files',
+            'STATE': data / 'office-files', 'MIGRATION': data / 'office-files' / 'migration',
+            'CUTOVER': data / 'office-files' / 'migration' / 'cutover.json',
+        }
+        for name, value in patches.items():
+            patcher = mock.patch.object(office_files, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.mock = mock
+        # migrate_plan proposes paths under the real DATA, so build the proposal here.
+        proposal = migrate_plan(STANDALONE, ['office', 'public-reader'])['proposed_config']
+        for share in proposal['shares']:
+            share['path'] = str(data / 'standalone-smb' / share['name'].lower())
+        self.proposal = proposal
+
+    def test_prepare_dry_run_changes_nothing(self):
+        self.of.PENDING.write_text(__import__('json').dumps(self.proposal))
+        with self.mock.patch.object(self.of, 'group_guid', return_value=None), \
+                self.mock.patch.object(self.of, 'samba_tool') as tool:
+            report = self.of.migrate_prepare(STANDALONE, ['office'], confirm=False)
+        tool.assert_not_called()
+        self.assertEqual(report['groups_to_create'], ['Office Editors', 'Office Viewers', 'Public Editors'])
+        self.assertFalse(self.of.MANAGED_GROUPS.exists())
+        self.assertFalse(self.of.CONFIG.exists())
+
+    def test_cutover_refuses_empty_groups_and_never_stops_the_standalone_server(self):
+        self.of.PENDING.write_text(__import__('json').dumps(self.proposal))
+        healthy = {'joined': True, 'image_present': True}
+        with self.mock.patch.object(self.of, 'status', return_value=healthy), \
+                self.mock.patch.object(self.of, 'standalone_state', return_value=(True, 'unless-stopped')), \
+                self.mock.patch.object(self.of, 'group_members', return_value=[]), \
+                self.mock.patch.object(self.of, 'docker') as docker:
+            report = self.of.migrate_cutover(confirm=False, allow_empty=False)
+            self.assertEqual(len(report['problems']), 2)
+            with self.assertRaisesRegex(ValueError, 'nobody'):
+                self.of.migrate_cutover(confirm=True, allow_empty=False)
+        docker.assert_not_called()
+        self.assertFalse(self.of.CUTOVER.exists())
+        self.assertTrue(self.of.PENDING.exists())
+
+    def test_cutover_requires_prepare(self):
+        with self.assertRaisesRegex(ValueError, 'migrate-prepare'):
+            self.of.migrate_cutover(confirm=True, allow_empty=False)
+
+    def test_acl_snapshot_restores_modes(self):
+        import os
+        office = self.of.DATA / 'standalone-smb' / 'office'
+        (office / 'Projects').mkdir()
+        (office / 'Projects' / 'plan.txt').write_text('x')
+        os.symlink('/etc', office / 'link')
+        os.chmod(office / 'Projects' / 'plan.txt', 0o640)
+        os.chmod(office / 'Projects', 0o750)
+        entries = self.of.acl_snapshot([str(office)])
+        self.assertNotIn(str(office / 'link'), [e['path'] for e in entries])
+        os.chmod(office / 'Projects' / 'plan.txt', 0o666)
+        os.chmod(office / 'Projects', 0o777)
+        self.of.acl_restore(entries)
+        self.assertEqual((office / 'Projects' / 'plan.txt').stat().st_mode & 0o777, 0o640)
+        self.assertEqual((office / 'Projects').stat().st_mode & 0o777, 0o750)

@@ -39,6 +39,24 @@ apply_share_acls() {
     done < "${ACLS}"
 }
 
+# Grant the share groups on everything already in each share, for a migration
+# from another file server. Directories also get the default entries, so new
+# files inherit them.
+apply_existing_acls() {
+    [[ -f "${ACLS}" ]] || return 0
+    local path group perm gid
+    while IFS=$'\t' read -r path group perm; do
+        [[ -n "${path}" && "${path}" != \#* ]] || continue
+        [[ -d "${path}" ]] || die "share folder ${path} is missing"
+        gid="$(getent group "${group}" | cut -d: -f3)" \
+            || die "directory group '${group}' cannot be resolved"
+        [[ -n "${gid}" ]] || die "directory group '${group}' has no ID"
+        # X: execute only on directories (and files that already have it).
+        setfacl -R -P -m "g:${gid}:${perm//x/X},m::rwX" "${path}"
+        find "${path}" -type d -exec setfacl -m "d:g:${gid}:${perm},d:m::rwx" {} +
+    done < "${ACLS}"
+}
+
 wait_for_trust() {
     local _
     for _ in $(seq 1 60); do
@@ -59,6 +77,16 @@ case "${1:-serve}" in
         ;;
     testjoin)
         exec net ads testjoin
+        ;;
+    acl-existing)
+        [[ -s "${SECRETS}" ]] || die "not joined to the directory; run 'smolofis-admin office-files join'"
+        winbindd --foreground --no-process-group &
+        winbind_pid=$!
+        wait_for_trust || die "the directory did not confirm this member's trust within 60 seconds"
+        apply_existing_acls
+        kill -TERM "${winbind_pid}" 2>/dev/null || true
+        wait "${winbind_pid}" 2>/dev/null || true
+        log "granted share groups on existing files"
         ;;
     serve)
         [[ -s "${SECRETS}" ]] || die "not joined to the directory; run 'smolofis-admin office-files join'"

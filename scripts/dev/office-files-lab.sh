@@ -13,7 +13,8 @@
 #   - Office: editors read and write, viewers read only, outsiders are denied,
 #     a client outside the share's host list is refused, and SMB encryption
 #     is required
-#   - Public: guests read, editors write, guests cannot write
+#   - Public: guests read, including files editors create; editors write;
+#     guests cannot write
 #   - files an editor creates inherit group access for viewers
 #   - after the member stops, it serves again from saved state without a new join
 #
@@ -186,11 +187,12 @@ check_access() {
     expect_ok "${DC}" Public guest 'get notice.txt /tmp/notice.txt'
     expect_denied "${DC}" Public guest 'put /tmp/probe.txt guest.txt'
     expect_ok "${DC}" Public alice 'put /tmp/alice.txt alice.txt'
+    expect_ok "${DC}" Public guest 'get alice.txt /tmp/guest-alice.txt'
 }
 check_access
 pass "Office: alice writes, rita reads only (including alice's new file), oscar is denied"
 pass "Office: a client outside the share's host list is refused"
-pass "Public: guests read but cannot write, alice writes"
+pass "Public: guests read (including alice's new file) but cannot write, alice writes"
 
 if docker exec "${DC}" smbclient "//${MEMBER_IP}/Office" -U "${SHORT}\\alice%${USER_PASS}" \
         --option='client max protocol=SMB2_10' -c ls >/dev/null 2>&1; then

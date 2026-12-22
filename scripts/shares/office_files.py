@@ -6,28 +6,59 @@ Commands (root):
   run            run the member in the foreground (systemd ExecStart)
   status         report configuration, join and container state as JSON
   migrate-plan   read the standalone file server and propose office-files.json
+  migrate-prepare [--confirm]
+                 create the planned directory groups, approve them for the
+                 console, stage office-files.pending.json and join. The
+                 standalone server keeps serving.
+  migrate-cutover [--confirm] [--allow-empty-groups]
+                 back up, grant the groups on existing files, stop the
+                 standalone server and start the member; roll back on failure
+  migrate-rollback [--confirm]
+                 stop the member and restore the standalone server
+
+Without --confirm, migrate-* commands only report what they would do.
 
 Inputs:
   /etc/smolofis/office-files.json     address, NetBIOS name, shares and groups
   /etc/smolofis/directory-plan.json   directory domain, host and address
+  /etc/smolofis/office-files.pending.json   staged by migrate-prepare until cutover
 Outputs:
   /etc/smolofis/office-files/         smb.conf, ACL list, resolver, Kerberos, hosts
   /var/lib/smolofis/office-files/     Samba state, including the machine secret
+  /var/lib/smolofis/office-files/migration/   cutover record and backups
+  /etc/smolofis/managed-groups.json   share groups approved for console membership changes
 """
 import argparse
+import base64
 import configparser
 import ipaddress
 import json
 import os
 from pathlib import Path
 import re
+import shlex
+import shutil
+import socket
+import stat
 import subprocess
 import sys
 import tempfile
+import time
+import uuid
 
 ETC = Path(os.environ.get('SMOLOFIS_ETC', '/etc/smolofis'))
 DATA = Path(os.environ.get('SMOLOFIS_DATA', '/var/lib/smolofis'))
 CONFIG = ETC / 'office-files.json'
+# Staged by migrate-prepare. The unit starts only on CONFIG, so a prepared but
+# not cut-over member never competes with the standalone server for its address.
+PENDING = ETC / 'office-files.pending.json'
+MANAGED_GROUPS = ETC / 'managed-groups.json'
+DIRECTORY_CONF = DATA / 'directory' / 'domain' / 'etc' / 'smb.conf'
+MIGRATION = DATA / 'office-files' / 'migration'
+CUTOVER = MIGRATION / 'cutover.json'
+UNIT = 'smolofis-office-files.service'
+GROUP_DESCRIPTION = 'SmolOfis office file access'
+ACL_XATTRS = ('system.posix_acl_access', 'system.posix_acl_default')
 PLAN = ETC / 'directory-plan.json'
 RENDERED = ETC / 'office-files'
 STATE = DATA / 'office-files'
@@ -183,12 +214,12 @@ def write_atomic(path, text):
     temporary.replace(path)
 
 
-def load():
-    return office_config(read_json(CONFIG)), directory_plan(read_json(PLAN))
+def load(config=CONFIG):
+    return office_config(read_json(config)), directory_plan(read_json(PLAN))
 
 
-def render():
-    office, plan = load()
+def render(config=CONFIG):
+    office, plan = load(config)
     for name, text in render_files(office, plan).items():
         write_atomic(RENDERED / name, text)
     for folder in ('samba', 'cache'):
@@ -206,15 +237,19 @@ def image():
         raise ValueError('this image does not ship the office file service') from None
 
 
-def docker_args(office, *, interactive=False, name=None):
+def docker_args(office, *, interactive=False, name=None, detach=False, serving=True):
     network = os.environ.get('SMOLOFIS_OFFICE_FILES_NETWORK', 'host')
     args = ['docker', 'run', '--rm', '--init']
     if interactive:
         args.append('-i')
+    if detach:
+        args.append('-d')
     if name:
         args += ['--name', name]
     args += ['--network', network]
-    if network != 'host':
+    # Only the serving container takes the share address. One-shot containers
+    # (join, ACL grants) must not, so they can run while another server holds it.
+    if network != 'host' and serving:
         args += ['--ip', office['address']]
     for file, target in (('smb.conf', '/etc/samba/smb.conf'),
                          ('office-files-acl.tsv', '/etc/samba/office-files-acl.tsv'),
@@ -227,10 +262,10 @@ def docker_args(office, *, interactive=False, name=None):
     return args + [image()]
 
 
-def join():
-    office, plan = render()
+def join(config=CONFIG):
+    office, plan = render(config)
     secret = ADMIN_SECRET.read_bytes().strip() + b'\n'
-    result = subprocess.run(docker_args(office, interactive=True) + ['join', plan['fqdn']],
+    result = subprocess.run(docker_args(office, interactive=True, serving=False) + ['join', plan['fqdn']],
                             input=secret, capture_output=True, timeout=120)
     sys.stderr.buffer.write(result.stdout + result.stderr)
     require(result.returncode == 0, 'joining the directory failed')
@@ -349,10 +384,293 @@ def standalone_accounts():
     return [line.split(':', 1)[0] for line in result.stdout.splitlines() if ':' in line]
 
 
+# -------------------------------------------------------------- migrate apply --
+
+def samba_tool(*args, check=True):
+    """Run samba-tool against the appliance directory database.
+
+    SMOLOFIS_SAMBA_TOOL replaces the command (for example, a docker exec into a
+    lab directory); the appliance default reads the native directory's config.
+    """
+    override = os.environ.get('SMOLOFIS_SAMBA_TOOL')
+    command = (shlex.split(override) if override else ['samba-tool']) + list(args)
+    if not override:
+        command.append(f'--configfile={DIRECTORY_CONF}')
+    result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    require(result.returncode == 0 or not check,
+            f'samba-tool {args[0]} {args[1]} failed: {result.stderr.strip()[-300:]}')
+    return result
+
+
+def group_guid(name):
+    """The group's GUID in the managed-groups.json form, or None if missing."""
+    result = samba_tool('group', 'show', name, '--attributes=objectGUID', check=False)
+    if result.returncode != 0:
+        return None
+    found = re.search(r'^objectGUID: (\S+)$', result.stdout, re.M)
+    require(found, f'directory group {name} has no objectGUID')
+    return uuid.UUID(found.group(1)).bytes_le.hex()
+
+
+def group_members(name):
+    result = samba_tool('group', 'listmembers', name)
+    return sorted(line.strip() for line in result.stdout.splitlines() if line.strip())
+
+
+def share_groups(office):
+    return sorted({g for share in office['shares'] for g in (share['read_group'], share['write_group']) if g})
+
+
+def managed_ids():
+    if not MANAGED_GROUPS.exists():
+        return []
+    values = read_json(MANAGED_GROUPS)
+    require(isinstance(values, list) and all(isinstance(v, str) and re.fullmatch('[a-f0-9]{32}', v)
+                                             for v in values), f'{MANAGED_GROUPS} is not a GUID list')
+    return values
+
+
+def write_json(path, value, mode=0o644):
+    write_atomic(path, json.dumps(value, indent=2) + '\n')
+    path.chmod(mode)
+
+
+def staged_config(conf_text, accounts):
+    """The pending config: the administrator's edited copy, else the proposal."""
+    if PENDING.exists():
+        return read_json(PENDING), False
+    return migrate_plan(conf_text, accounts)['proposed_config'], True
+
+
+def migrate_prepare(conf_text, accounts, confirm):
+    require(not CUTOVER.exists(), 'already cut over; use migrate-rollback first')
+    raw, proposed = staged_config(conf_text, accounts)
+    office = office_config(raw)
+    directory_plan(read_json(PLAN))
+    groups = share_groups(office)
+    missing = [g for g in groups if group_guid(g) is None]
+    joined = (STATE / 'samba/private/secrets.tdb').exists()
+    report = {'pending_config': str(PENDING), 'pending_written': proposed,
+              'groups': groups, 'groups_to_create': missing, 'joined_before': joined,
+              'confirmed': confirm}
+    if not confirm:
+        report['next'] = 'review the plan, then run again with --confirm'
+        return report
+    if proposed:
+        write_json(PENDING, raw)
+    for group in missing:
+        samba_tool('group', 'add', group, f'--description={GROUP_DESCRIPTION}')
+    ids = managed_ids()
+    for group in groups:
+        guid = group_guid(group)
+        require(guid is not None, f'directory group {group} was not created')
+        if guid not in ids:
+            ids.append(guid)
+    require(len(ids) <= 64, 'managed-groups.json allows at most 64 groups')
+    write_json(MANAGED_GROUPS, ids)
+    if not joined:
+        join(PENDING)
+    else:
+        render(PENDING)
+    report.update(managed_groups=str(MANAGED_GROUPS), joined=True,
+                  next='add people to the groups in the console (People), then run migrate-cutover')
+    return report
+
+
+def acl_snapshot(paths):
+    """Record mode and POSIX ACL xattrs for every entry under paths."""
+    entries = []
+    for root in paths:
+        for folder, dirs, files in os.walk(root):
+            for name in [''] + dirs + files:
+                path = os.path.join(folder, name) if name else folder
+                if name and name in dirs and os.path.islink(path):
+                    continue
+                info = os.lstat(path)
+                if stat.S_ISLNK(info.st_mode):
+                    continue
+                record = {'path': path, 'mode': stat.S_IMODE(info.st_mode)}
+                for attr in ACL_XATTRS if hasattr(os, 'getxattr') else ():
+                    try:
+                        record[attr] = base64.b64encode(os.getxattr(path, attr)).decode()
+                    except OSError:
+                        pass
+                entries.append(record)
+            dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(folder, d))]
+    return entries
+
+
+def acl_restore(entries):
+    for record in entries:
+        path = record['path']
+        if not os.path.lexists(path):
+            continue
+        for attr in ACL_XATTRS if hasattr(os, 'setxattr') else ():
+            try:
+                if attr in record:
+                    os.setxattr(path, attr, base64.b64decode(record[attr]))
+                else:
+                    os.removexattr(path, attr)
+            except OSError:
+                pass
+        os.chmod(path, record['mode'])
+
+
+def docker(*args, check=True):
+    result = subprocess.run(['docker', *args], capture_output=True, text=True, timeout=120)
+    require(result.returncode == 0 or not check, f'docker {args[0]} failed: {result.stderr.strip()[-300:]}')
+    return result
+
+
+def systemd_control():
+    return os.environ.get('SMOLOFIS_OFFICE_FILES_CONTROL', 'systemd') == 'systemd'
+
+
+def start_member(office):
+    if systemd_control():
+        subprocess.run(['systemctl', 'start', UNIT], check=True, timeout=180)
+    else:
+        docker('rm', '-f', CONTAINER, check=False)
+        result = subprocess.run(docker_args(office, name=CONTAINER, detach=True) + ['serve'],
+                                capture_output=True, text=True, timeout=120)
+        require(result.returncode == 0, f'could not start the member: {result.stderr.strip()[-300:]}')
+
+
+def stop_member():
+    if systemd_control():
+        subprocess.run(['systemctl', 'stop', UNIT], check=False, timeout=60)
+    docker('stop', '--time', '20', CONTAINER, check=False)
+    docker('rm', '-f', CONTAINER, check=False)
+
+
+def wait_member(office, seconds=120):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        report = status()
+        if report.get('running') and report.get('trust_ok'):
+            try:
+                with socket.create_connection((office['address'], 445), timeout=2):
+                    return True
+            except OSError:
+                pass
+        time.sleep(2)
+    return False
+
+
+def standalone_state():
+    result = docker('inspect', STANDALONE, check=False)
+    require(result.returncode == 0, f'the standalone container {STANDALONE} does not exist')
+    info = json.loads(result.stdout)[0]
+    return info['State']['Running'], info['HostConfig']['RestartPolicy']['Name'] or 'no'
+
+
+def start_standalone(policy):
+    docker('update', f'--restart={policy}', STANDALONE)
+    docker('start', STANDALONE)
+
+
+def migrate_cutover(confirm, allow_empty):
+    require(not CUTOVER.exists(), 'already cut over; use migrate-rollback first')
+    require(PENDING.exists(), 'run migrate-prepare first')
+    require(not CONFIG.exists(), f'{CONFIG} already exists')
+    office, _ = load(PENDING)
+    report = status()
+    require(report.get('joined'), 'the member is not joined; run migrate-prepare --confirm')
+    require(report.get('image_present'), 'the office file service image is missing')
+    running, policy = standalone_state()
+    require(running, 'the standalone server is not running, so there is nothing to cut over from')
+    problems, access = [], {}
+    for share in office['shares']:
+        writers = group_members(share['write_group']) if share['write_group'] else []
+        readers = group_members(share['read_group']) if share['read_group'] else []
+        access[share['name']] = {'editors': writers, 'viewers': readers, 'guest_read': share['guest_read']}
+        if not share['write_group'] and not share['read_group']:
+            continue
+        if not writers and not readers:
+            problems.append(f'{share["name"]}: nobody is in {share["write_group"] or share["read_group"]}')
+        elif not writers and share['write_group']:
+            problems.append(f'{share["name"]}: nobody could write; {share["write_group"]} is empty')
+    plan = {'access_after_cutover': access, 'problems': problems,
+            'standalone_restart_policy': policy, 'confirmed': confirm}
+    if problems and not allow_empty:
+        plan['next'] = 'add people to the groups in the console, or pass --allow-empty-groups'
+        if confirm:
+            raise ValueError('; '.join(problems))
+        return plan
+    if not confirm:
+        plan['next'] = 'run again with --confirm during a maintenance window'
+        return plan
+
+    stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
+    backup = MIGRATION / stamp
+    backup.mkdir(mode=0o700, parents=True)
+    (backup / 'standalone-inspect.json').write_text(docker('inspect', STANDALONE).stdout)
+    shutil.copytree(ETC / 'standalone-smb', backup / 'standalone-smb', symlinks=True)
+    entries = acl_snapshot([share['path'] for share in office['shares']])
+    write_json(backup / 'acl-snapshot.json', entries, 0o600)
+    record = {'version': 1, 'started': stamp, 'backup': str(backup),
+              'standalone_restart_policy': policy, 'state': 'cutting-over'}
+    write_json(CUTOVER, record, 0o600)
+    try:
+        docker('update', '--restart=no', STANDALONE)
+        docker('stop', '--time', '20', STANDALONE)
+        render(PENDING)
+        # Grant the groups on files that already exist, before anyone connects.
+        result = subprocess.run(docker_args(office, serving=False) + ['acl-existing'],
+                                capture_output=True, text=True, timeout=1800)
+        require(result.returncode == 0, f'granting access on existing files failed: {result.stderr.strip()[-300:]}')
+        os.replace(PENDING, CONFIG)
+        start_member(office)
+        require(wait_member(office), 'the member did not start serving with a trusted directory connection')
+    except Exception as error:
+        rollback_from(record, office)
+        raise ValueError(f'cutover failed and was rolled back: {error}') from None
+    record['state'] = 'completed'
+    write_json(CUTOVER, record, 0o600)
+    plan.update(backup=str(backup), state='completed',
+                next='check access from a client; migrate-rollback restores the standalone server')
+    return plan
+
+
+def rollback_from(record, office):
+    stop_member()
+    if CONFIG.exists():
+        os.replace(CONFIG, PENDING)
+    snapshot = Path(record['backup']) / 'acl-snapshot.json'
+    if snapshot.exists():
+        acl_restore(json.loads(snapshot.read_text()))
+    start_standalone(record['standalone_restart_policy'])
+    os.replace(CUTOVER, MIGRATION / f'rolled-back-{record["started"]}.json')
+
+
+def migrate_rollback(confirm):
+    require(CUTOVER.exists(), 'there is no cutover to roll back')
+    record = read_json(CUTOVER)
+    office, _ = load(CONFIG if CONFIG.exists() else PENDING)
+    report = {'cutover': record, 'confirmed': confirm,
+              'steps': ['stop the member', f'move {CONFIG.name} back to {PENDING.name}',
+                        'restore file modes and ACLs from the backup',
+                        f'start {STANDALONE} with restart policy {record["standalone_restart_policy"]}']}
+    if not confirm:
+        report['next'] = 'run again with --confirm'
+        return report
+    rollback_from(record, office)
+    running, _ = standalone_state()
+    require(running, 'the standalone server did not start')
+    report['state'] = 'rolled-back'
+    return report
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog='smolofis-admin office-files')
-    parser.add_argument('command', choices=['render', 'join', 'run', 'status', 'migrate-plan'])
+    parser.add_argument('command', choices=['render', 'join', 'run', 'status', 'migrate-plan',
+                                            'migrate-prepare', 'migrate-cutover', 'migrate-rollback'])
+    parser.add_argument('--confirm', action='store_true', help='make the changes (migrate-* only)')
+    parser.add_argument('--allow-empty-groups', action='store_true',
+                        help='cut over even if a share would have no editors (migrate-cutover only)')
     args = parser.parse_args(argv)
+    if (args.confirm or args.allow_empty_groups) and not args.command.startswith('migrate-'):
+        parser.error('--confirm and --allow-empty-groups apply only to migrate-* commands')
     try:
         if args.command == 'render':
             office, plan = render()
@@ -365,9 +683,16 @@ def main(argv):
             return 1
         elif args.command == 'status':
             result = status()
+        elif args.command == 'migrate-cutover':
+            result = migrate_cutover(args.confirm, args.allow_empty_groups)
+        elif args.command == 'migrate-rollback':
+            result = migrate_rollback(args.confirm)
         else:
             conf = (ETC / 'standalone-smb' / 'smb.conf').read_text()
-            result = migrate_plan(conf, standalone_accounts())
+            if args.command == 'migrate-prepare':
+                result = migrate_prepare(conf, standalone_accounts(), args.confirm)
+            else:
+                result = migrate_plan(conf, standalone_accounts())
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         print(f'office-files: {error}', file=sys.stderr)
         return 1
