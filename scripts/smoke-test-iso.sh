@@ -191,27 +191,39 @@ else
   warn "FAIL  /healthz returned: ${health:-<nothing>}"; fail=$(( fail + 1 ))
 fi
 
-state="$(curl -fsS --max-time 5 "${BASE}/api/state" || true)"
-phase="$(jq -er '.phase' <<<"$state" 2>/dev/null || true)"
+status="$(curl -fsS --max-time 5 "${BASE}/api/status" || true)"
+phase="$(jq -er '.phase' <<<"$status" 2>/dev/null || true)"
 case "$phase" in
   initializing|ready|degraded|live)
-    log "PASS  /api/state is valid JSON, phase=${phase}" ;;
+    log "PASS  /api/status is valid JSON, phase=${phase}" ;;
   *)
-    warn "FAIL  /api/state phase invalid or missing: ${state:0:200}"; fail=$(( fail + 1 )) ;;
+    warn "FAIL  /api/status phase invalid or missing: ${status:0:200}"; fail=$(( fail + 1 )) ;;
 esac
 
-ver="$(jq -er '.panel.version' <<<"$state" 2>/dev/null || true)"
-if [[ -n "$ver" && "$ver" != "null" ]]; then
-  log "PASS  panel reports version ${ver}"
+# QEMU's port forward reaches the guest from 10.0.2.2, so the probe counts as
+# a LAN visitor: full telemetry only on the Live USB image.
+if [[ "$phase" == "live" ]]; then
+  state="$(curl -fsS --max-time 5 "${BASE}/api/state" || true)"
+  ver="$(jq -er '.panel.version' <<<"$state" 2>/dev/null || true)"
+  if [[ -n "$ver" && "$ver" != "null" ]]; then
+    log "PASS  live panel reports version ${ver}"
+  else
+    warn "FAIL  /api/state missing panel.version"; fail=$(( fail + 1 ))
+  fi
 else
-  warn "FAIL  /api/state missing panel.version"; fail=$(( fail + 1 ))
+  state_code="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "${BASE}/api/state" || true)"
+  if [[ "$state_code" == "404" ]]; then
+    log "PASS  /api/state is hidden from LAN visitors on a persistent system"
+  else
+    warn "FAIL  /api/state returned HTTP ${state_code} to a LAN visitor"; fail=$(( fail + 1 ))
+  fi
 fi
 
 home="$(curl -fsS --max-time 5 "${BASE}/" || true)"
 if grep -qi 'smolofis' <<<"$home"; then
-  log "PASS  GET / renders the dashboard"
+  log "PASS  GET / renders the panel"
 else
-  warn "FAIL  GET / did not contain the SmolOfis dashboard"; fail=$(( fail + 1 ))
+  warn "FAIL  GET / did not contain the SmolOfis panel"; fail=$(( fail + 1 ))
 fi
 
 css_code="$(curl -fsS --max-time 5 -o /dev/null -w '%{http_code}' "${BASE}/assets/app.css" || true)"
@@ -232,7 +244,7 @@ if [[ ${TEST_STACK} -eq 1 ]]; then
   while (( SECONDS < stack_deadline )); do
     kill -0 "$QEMU_PID" 2>/dev/null || die "QEMU exited unexpectedly while waiting for compose stack"
     # Through Traefik: provisioning closes port 8090 once the stack is up.
-    current_state="$(curl -fsS --max-time 3 "http://127.0.0.1:${PROXY_PORT}/api/state" 2>/dev/null || true)"
+    current_state="$(curl -fsS --max-time 3 "http://127.0.0.1:${PROXY_PORT}/api/status" 2>/dev/null || true)"
     current_phase="$(jq -er '.phase' <<<"$current_state" 2>/dev/null || true)"
     if [[ "$current_phase" == "ready" ]]; then
       break

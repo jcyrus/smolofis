@@ -2,17 +2,22 @@
 //! frontend polls, embedded static assets (stylesheet + fonts, so the
 //! appliance stays fully styled offline), and a liveness endpoint for
 //! systemd/uptime checks.
+//!
+//! Host telemetry is only shown to loopback peers, signed-in administrators,
+//! and on the Live USB image. Everyone else, including LAN visitors that
+//! reach the panel through Traefik, gets a landing page and `/api/status`.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use askama::Template;
-use axum::extract::{Path, State};
-use axum::http::{header, StatusCode};
+use axum::extract::{ConnectInfo, FromRequestParts, Path, State};
+use axum::http::{header, request::Parts, StatusCode};
 use axum::response::{Html, IntoResponse, Json, Response};
 use serde_json::json;
 use tracing::error;
 
-use crate::system::{AppState, Metrics, ServiceStatus, Snapshot};
+use crate::system::{AppState, BootPhase, Metrics, ServiceStatus, Snapshot};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -84,10 +89,67 @@ struct DashboardTemplate {
     services: Vec<ServiceCard>,
 }
 
+/// Status-only page for visitors who may not see host telemetry.
+#[derive(Template)]
+#[template(path = "landing.html")]
+struct LandingTemplate {
+    phase: &'static str,
+    phase_label: &'static str,
+    gitea_port: u16,
+    coolify_port: u16,
+}
+
+/// Whether the requester may see host telemetry.
+///
+/// Full access needs a loopback TCP peer (an SSH tunnel, a local tool, the
+/// Tailscale Serve proxy in front of the private console) or a session the
+/// authentication guard has already verified. A missing peer address fails
+/// closed. Requests that Traefik forwards arrive from a Docker bridge
+/// address, so LAN visitors never count as local.
+pub struct Exposure {
+    full: bool,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for Exposure {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let admin = parts
+            .extensions
+            .get::<crate::auth::VerifiedAdmin>()
+            .is_some();
+        let local = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .is_some_and(|ConnectInfo(peer)| peer.ip().to_canonical().is_loopback());
+        Ok(Self {
+            full: admin || local,
+        })
+    }
+}
+
+impl Exposure {
+    /// The Live USB image has no data partition or device secrets, and its
+    /// dashboard exists for installation diagnostics.
+    fn shows_telemetry(&self, snap: &Snapshot) -> bool {
+        self.full || snap.phase == BootPhase::Live
+    }
+}
+
 /// GET / — server-renders the full dashboard with current values so the
 /// first paint is real data; the embedded script keeps it live afterwards.
-pub async fn dashboard(State(state): State<Arc<AppState>>) -> Response {
+/// Visitors without telemetry access get the landing page instead.
+pub async fn dashboard(State(state): State<Arc<AppState>>, exposure: Exposure) -> Response {
     let snap = state.snapshot().await;
+    if !exposure.shows_telemetry(&snap) {
+        let landing = LandingTemplate {
+            phase: snap.phase.as_str(),
+            phase_label: landing_label(snap.phase),
+            gitea_port: state.config.gitea_public_port,
+            coolify_port: state.config.coolify_public_port,
+        };
+        return render(landing.render());
+    }
     let m = &snap.metrics;
     let template = DashboardTemplate {
         phase: snap.phase.as_str(),
@@ -107,7 +169,11 @@ pub async fn dashboard(State(state): State<Arc<AppState>>) -> Response {
         tailscale_ip: m.tailscale_ip.clone(),
         services: service_cards(&state, &snap),
     };
-    match template.render() {
+    render(template.render())
+}
+
+fn render(result: askama::Result<String>) -> Response {
+    match result {
         Ok(html) => Html(html).into_response(),
         Err(err) => {
             error!(%err, "dashboard template render failed");
@@ -116,10 +182,40 @@ pub async fn dashboard(State(state): State<Arc<AppState>>) -> Response {
     }
 }
 
+fn landing_label(phase: BootPhase) -> &'static str {
+    match phase {
+        BootPhase::Initializing => "Starting up",
+        BootPhase::Ready => "Running normally",
+        BootPhase::Degraded => "Needs attention",
+        BootPhase::Live => "Running from USB",
+    }
+}
+
 /// GET /api/state — full machine-readable snapshot, polled by the frontend.
-pub async fn api_state(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+/// Returns 404 to requesters without telemetry access.
+pub async fn api_state(State(state): State<Arc<AppState>>, exposure: Exposure) -> Response {
     let snap = state.snapshot().await;
-    Json(state_payload(&state, &snap))
+    if !exposure.shows_telemetry(&snap) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    Json(state_payload(&state, &snap)).into_response()
+}
+
+/// GET /api/status — readiness for anyone: the boot phase and each core
+/// service's health. Gitea and Coolify already answer on their own public
+/// ports, so this reveals nothing a LAN visitor could not probe directly.
+pub async fn api_status(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let snap = state.snapshot().await;
+    Json(status_payload(&snap))
+}
+
+fn status_payload(snap: &Snapshot) -> serde_json::Value {
+    let services: Vec<_> = snap
+        .services
+        .iter()
+        .map(|s| json!({ "id": s.id, "health": s.health }))
+        .collect();
+    json!({ "phase": snap.phase, "services": services })
 }
 
 pub(crate) fn state_payload(state: &AppState, snap: &crate::system::Snapshot) -> serde_json::Value {
@@ -254,6 +350,134 @@ pub(crate) fn fmt_uptime(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use axum::routing::get;
+    use axum::Router;
+
+    const LAN_PEER: &str = "192.0.2.10:51234";
+    const SECRET_HOST: &str = "office-box-7f3a";
+    const SECRET_TAILNET: &str = "100.64.0.99";
+
+    #[derive(Clone, Copy)]
+    enum Peer {
+        /// The real loopback address from `into_make_service_with_connect_info`.
+        Loopback,
+        /// A LAN visitor, as Traefik or another host would appear.
+        Lan,
+        /// No connection info at all, which must fail closed.
+        Unknown,
+    }
+
+    async fn serve(peer: Peer, phase: BootPhase) -> (String, tokio::task::JoinHandle<()>) {
+        let mut config = crate::config::Config::from_env();
+        config.bind_addr = "127.0.0.1:0".parse().unwrap();
+        let state = Arc::new(AppState::new(config));
+        state
+            .edit_snapshot(|snap| {
+                snap.phase = phase;
+                snap.metrics.hostname = SECRET_HOST.to_string();
+                snap.metrics.tailscale_ip = Some(SECRET_TAILNET.to_string());
+            })
+            .await;
+        let mut app = Router::new()
+            .route("/", get(dashboard))
+            .route("/api/state", get(api_state))
+            .route("/api/status", get(api_status))
+            .with_state(state);
+        if matches!(peer, Peer::Lan) {
+            app = app.layer(axum::middleware::from_fn(
+                |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+                    request
+                        .extensions_mut()
+                        .insert(ConnectInfo(LAN_PEER.parse::<SocketAddr>().unwrap()));
+                    next.run(request).await
+                },
+            ));
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            match peer {
+                Peer::Unknown => axum::serve(listener, app).await.unwrap(),
+                _ => axum::serve(
+                    listener,
+                    app.into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .await
+                .unwrap(),
+            }
+        });
+        (base, task)
+    }
+
+    async fn get_text(url: String) -> (StatusCode, String) {
+        let response = reqwest::get(url).await.unwrap();
+        let status = StatusCode::from_u16(response.status().as_u16()).unwrap();
+        (status, response.text().await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn lan_visitors_get_the_landing_page_without_telemetry() {
+        for peer in [Peer::Lan, Peer::Unknown] {
+            for phase in [
+                BootPhase::Initializing,
+                BootPhase::Ready,
+                BootPhase::Degraded,
+            ] {
+                let (base, task) = serve(peer, phase).await;
+                let (status, page) = get_text(format!("{base}/")).await;
+                assert_eq!(status, StatusCode::OK);
+                assert!(page.contains("Your office server."), "{page}");
+                assert!(!page.contains(SECRET_HOST) && !page.contains(SECRET_TAILNET));
+                let (status, _) = get_text(format!("{base}/api/state")).await;
+                assert_eq!(status, StatusCode::NOT_FOUND);
+                task.abort();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn status_reports_only_phase_and_service_health() {
+        let (base, task) = serve(Peer::Lan, BootPhase::Ready).await;
+        let (status, body) = get_text(format!("{base}/api/status")).await;
+        assert_eq!(status, StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let object = value.as_object().unwrap();
+        assert_eq!(object.len(), 2, "{body}");
+        assert_eq!(value["phase"], "ready");
+        for service in value["services"].as_array().unwrap() {
+            let keys: Vec<_> = service.as_object().unwrap().keys().cloned().collect();
+            assert_eq!(keys, ["health", "id"]);
+        }
+        assert!(!body.contains(SECRET_HOST) && !body.contains(SECRET_TAILNET));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn loopback_peers_keep_full_telemetry() {
+        let (base, task) = serve(Peer::Loopback, BootPhase::Ready).await;
+        let (status, page) = get_text(format!("{base}/")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            page.contains(SECRET_HOST),
+            "dashboard should render for loopback"
+        );
+        let (status, body) = get_text(format!("{base}/api/state")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains(SECRET_TAILNET));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn live_usb_keeps_full_telemetry_for_lan_visitors() {
+        let (base, task) = serve(Peer::Lan, BootPhase::Live).await;
+        let (status, body) = get_text(format!("{base}/api/state")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("\"phase\":\"live\""), "{body}");
+        let (_, page) = get_text(format!("{base}/")).await;
+        assert!(page.contains(SECRET_HOST));
+        task.abort();
+    }
 
     #[test]
     fn pct_is_zero_when_total_is_zero() {

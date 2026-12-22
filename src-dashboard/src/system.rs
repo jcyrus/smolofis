@@ -227,6 +227,12 @@ impl AppState {
         self.snapshot.read().await.clone()
     }
 
+    /// Lets handler tests stage a phase or telemetry without the poller.
+    #[cfg(test)]
+    pub(crate) async fn edit_snapshot(&self, edit: impl FnOnce(&mut Snapshot)) {
+        edit(&mut *self.snapshot.write().await);
+    }
+
     /// One full refresh cycle: telemetry + health probes + phase transition.
     async fn refresh(&self) {
         let metrics = {

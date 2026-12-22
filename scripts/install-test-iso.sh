@@ -209,6 +209,15 @@ wait_login() {
   done
 }
 
+# Readiness through Traefik. A --base-iso build predates /api/status, so fall
+# back to /api/state, which such builds still serve to LAN visitors.
+proxy_ready() {
+  local state
+  state="$(curl -fsS --max-time 5 "http://127.0.0.1:${PROXY_PORT}/api/status" 2>/dev/null \
+    || curl -fsS --max-time 5 "http://127.0.0.1:${PROXY_PORT}/api/state" 2>/dev/null)" || return 1
+  grep -q '"phase":"ready"' <<<"$state"
+}
+
 # change_expired_password <old> <new>
 change_expired_password() {
   local deadline=$(( SECONDS + 90 ))
@@ -376,15 +385,23 @@ guest "$FINAL_PASSWORD" "systemctl is-active systemd-timesyncd" >/dev/null \
 log "PASS  time sync is running"
 
 deadline=$(( SECONDS + TIMEOUT ))
-until curl -fsS --max-time 5 "http://127.0.0.1:${PROXY_PORT}/api/state" | grep -q '"phase":"ready"'; do
+until proxy_ready; do
   (( SECONDS < deadline )) || die "stack did not reach phase=ready on the installed system"
   sleep 5
 done
 log "PASS  stack is ready on the installed disk"
 
-curl -fsS --max-time 5 "http://127.0.0.1:${PROXY_PORT}/api/state" | grep -q '"persistent":true' \
+# Telemetry is for loopback peers only; read it from inside the guest.
+guest "$FINAL_PASSWORD" "curl -fsS --max-time 5 http://127.0.0.1:8090/api/state" | grep -q '"persistent":true' \
   || die "panel did not detect the data partition"
 log "PASS  panel reads the data partition"
+
+# A --base-iso build predates the LAN status page; BIOS covers this build.
+if [[ -z "$BASE_ISO" ]]; then
+  lan_state="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PROXY_PORT}/api/state" || true)"
+  [[ "$lan_state" == "404" ]] || die "LAN visitors can read /api/state through Traefik (HTTP ${lan_state})"
+  log "PASS  LAN visitors cannot read host telemetry"
+fi
 
 guest "$FINAL_PASSWORD" "docker inspect smolofis-gitea --format '{{.HostConfig.LogConfig.Config}}'" | grep -q 'max-size:10m' \
   || die "container log rotation is not configured"
@@ -393,14 +410,26 @@ log "PASS  container logs are rotated"
 guest "$FINAL_PASSWORD" "sudo ip addr add 100.64.0.1/32 dev tailscale0" \
   || die "could not assign a test address to tailscale0"
 deadline=$(( SECONDS + 30 ))
-until curl -fsS --max-time 5 "http://127.0.0.1:${PROXY_PORT}/api/state" | grep -q '"tailscale_ip":"100.64.0.1"'; do
+until guest "$FINAL_PASSWORD" "curl -fsS --max-time 5 http://127.0.0.1:8090/api/state" | grep -q '"tailscale_ip":"100.64.0.1"'; do
   (( SECONDS < deadline )) || die "panel did not report the tailscale0 address"
   sleep 3
 done
 log "PASS  panel reads the Tailscale address"
 
-curl -fsS --max-time 10 -H "Host: unclaimed.example.com" "http://127.0.0.1:${PROXY_PORT}/healthz" | grep -qx ok \
-  || die "Traefik did not route an unclaimed host to the panel"
+if [[ -z "$BASE_ISO" ]]; then
+  if grep -q '100\.64\.0\.1' <<<"$(curl -fsS --max-time 5 "http://127.0.0.1:${PROXY_PORT}/")"; then
+    die "the LAN landing page shows the Tailscale address"
+  fi
+  log "PASS  the LAN landing page hides the Tailscale address"
+fi
+
+# Traefik can reset a connection while it reloads routes, as it may just after
+# the Tailscale address appears, so allow the same window as the app check.
+deadline=$(( SECONDS + 30 ))
+until curl -fsS --max-time 10 -H "Host: unclaimed.example.com" "http://127.0.0.1:${PROXY_PORT}/healthz" | grep -qx ok; do
+  (( SECONDS < deadline )) || die "Traefik did not route an unclaimed host to the panel"
+  sleep 2
+done
 log "PASS  Traefik routes port 80 to the panel"
 
 guest "$FINAL_PASSWORD" 'docker run -d --name whoami --network coolify -l traefik.enable=true -l traefik.http.routers.whoami.entrypoints=http -l "traefik.http.routers.whoami.rule=Host(\`whoami.test\`)" traefik/whoami:v1.10' >/dev/null \
@@ -474,7 +503,7 @@ gitea_api "http://127.0.0.1:3000/api/v1/repos/smolofis/keepme" >/dev/null \
 log "PASS  restore brought a deleted repository back"
 
 deadline=$(( SECONDS + 300 ))
-until curl -fsS --max-time 5 "http://127.0.0.1:${PROXY_PORT}/api/state" | grep -q '"phase":"ready"'; do
+until proxy_ready; do
   (( SECONDS < deadline )) || die "stack did not recover after the restore"
   sleep 5
 done
@@ -520,7 +549,7 @@ log "PASS  repository survived the upgrade"
 # ---------------------------------------------------------------------------
 wait_ready() {
   local deadline=$(( SECONDS + TIMEOUT ))
-  until curl -fsS --max-time 5 "http://127.0.0.1:${PROXY_PORT}/api/state" | grep -q '"phase":"ready"'; do
+  until proxy_ready; do
     if (( SECONDS >= deadline )); then
       diagnose_guest
       die "stack did not reach phase=ready: $1"
