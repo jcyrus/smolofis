@@ -34,6 +34,18 @@ paths with your isolated test directory configuration:
 }
 ```
 
+`origin` is the address people open the console at. To serve the console at
+more than one address, replace it with a list, for example
+`"origins": ["https://smolofis.tail72ba9d.ts.net", "https://smolofis.local", "https://192.168.1.254"]`.
+Use either `origin` or `origins`, not both. The list holds 1 to 8 distinct
+canonical origins, all HTTPS (or all local HTTP for development). Each
+request's Host must be one of them. A form submission is accepted only when
+its Origin is the origin of the host it was sent to, so a page from one
+console address cannot submit to another. Exactly one origin may be under
+`ts.net`; the private Tailscale transport publishes that one. Enrollment
+binds the configuration file's digest, so run
+`sudo smolofis-admin console-enroll` again after changing the list.
+
 Keep the configuration and CA protected from untrusted writes. Keep the reader
 password file readable only by the panel account and its trusted operators.
 Passwords are loaded from a file, never from CLI arguments or JSON values.

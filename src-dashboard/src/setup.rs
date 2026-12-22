@@ -13,7 +13,10 @@ const STATE: &str = "/etc/smolofis/panel-enrollment.json";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Configuration {
-    origin: String,
+    #[serde(default)]
+    origin: Option<String>,
+    #[serde(default)]
+    origins: Option<Vec<String>>,
     directory: DirectoryConfig,
 }
 
@@ -231,7 +234,13 @@ pub async fn command() -> Result<()> {
     let mut directory = None;
     let mut readable = false;
     if let Some(config) = configuration {
-        origin = crate::transport::private_host(&config.origin).ok();
+        // Exactly one configured origin must be this node's MagicDNS name.
+        let tailnet: Vec<String> = crate::auth::configured_origins(config.origin, config.origins)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|origin| crate::transport::private_host(origin).ok())
+            .collect();
+        origin = (tailnet.len() == 1).then(|| tailnet[0].clone());
         if let Some((_, gid)) = panel {
             readable = panel_can_read(Path::new(CONFIG), gid).is_ok()
                 && panel_can_read(&config.directory.ca_file, gid).is_ok()

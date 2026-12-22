@@ -40,7 +40,7 @@ commands.
 | Local directory service | Native Samba AD service is active |
 | Panel account | Dedicated non-root local account and matching primary group |
 | Directory configuration | Bounded, root-owned configuration with strict schema |
-| HTTPS origin | Canonical HTTPS hostname under `ts.net` |
+| HTTPS origin | Exactly one configured origin is a canonical HTTPS hostname under `ts.net` |
 | Directory material | Trusted valid CA, private reader secret and panel read/traverse access |
 | Reader and group | Real certificate-verified LDAPS bind, matching naming context and existing administrator group |
 | Enrollment | Device/config binding is valid, unlocked and panel-readable |
