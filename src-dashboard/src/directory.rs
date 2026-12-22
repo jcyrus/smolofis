@@ -49,12 +49,10 @@ impl Inventory {
         if std::env::var("SMOLOFIS_OFFICE_PERMISSIONS").as_deref() == Ok("true") {
             return None;
         }
-        let find = |key| {
-            let guid = std::env::var(key).ok()?;
-            self.managed_groups.iter().find(|group| group.guid == guid)
-        };
-        let reader = find("SMOLOFIS_OFFICE_READER_GUID")?;
-        let writer = find("SMOLOFIS_OFFICE_WRITER_GUID")?;
+        let (reader, writer) = office_group_ids()?;
+        let find = |guid: &str| self.managed_groups.iter().find(|group| group.guid == guid);
+        let reader = find(&reader)?;
+        let writer = find(&writer)?;
         (reader.guid != writer.guid).then_some((reader, writer))
     }
 
@@ -309,6 +307,44 @@ fn attribute<'a>(entry: &'a SearchEntry, name: &str) -> Result<&'a str, ()> {
     }
 }
 
+const OFFICE_GROUPS: &str = "/etc/smolofis/office-groups.json";
+
+/// The Office viewer and editor group GUIDs for People's per-person Office
+/// access. `smolofis-admin office-migrate cutover` writes them to a root-owned
+/// file; the environment pair overrides it for lab fixtures.
+fn office_group_ids() -> Option<(String, String)> {
+    if let (Ok(reader), Ok(writer)) = (
+        std::env::var("SMOLOFIS_OFFICE_READER_GUID"),
+        std::env::var("SMOLOFIS_OFFICE_WRITER_GUID"),
+    ) {
+        return Some((reader, writer));
+    }
+    let path = std::path::Path::new(OFFICE_GROUPS);
+    if std::fs::symlink_metadata(path).is_err() {
+        return None;
+    }
+    parse_office_groups(&crate::enrollment::read_configuration(path).ok()?)
+}
+
+fn parse_office_groups(bytes: &[u8]) -> Option<(String, String)> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OfficeGroups {
+        version: u8,
+        reader: String,
+        writer: String,
+    }
+    let groups: OfficeGroups = serde_json::from_slice(bytes).ok()?;
+    let valid = |guid: &str| {
+        crate::operations::valid_guid(guid) && guid.bytes().all(|byte| !byte.is_ascii_uppercase())
+    };
+    (groups.version == 1
+        && valid(&groups.reader)
+        && valid(&groups.writer)
+        && groups.reader != groups.writer)
+        .then_some((groups.reader, groups.writer))
+}
+
 fn managed_group_ids() -> Vec<String> {
     let path = std::path::Path::new("/etc/smolofis/managed-groups.json");
     let validated = (|| -> anyhow::Result<Vec<String>> {
@@ -531,6 +567,30 @@ mod tests {
         }
         for username in ["alice", "office-admin", "a.b_2"] {
             assert!(valid_username(username));
+        }
+    }
+
+    #[test]
+    fn office_groups_file_needs_two_distinct_lowercase_guids() {
+        let reader = "0123456789abcdef0123456789abcdef";
+        let writer = "fedcba9876543210fedcba9876543210";
+        let doc = |version: u8, r: &str, w: &str| {
+            format!(r#"{{"version":{version},"reader":"{r}","writer":"{w}"}}"#)
+        };
+        assert_eq!(
+            parse_office_groups(doc(1, reader, writer).as_bytes()),
+            Some((reader.to_owned(), writer.to_owned()))
+        );
+        for bad in [
+            doc(2, reader, writer),
+            doc(1, reader, reader),
+            doc(1, &reader.to_uppercase(), writer),
+            doc(1, "0123", writer),
+            doc(1, &"0".repeat(32), writer),
+            format!(r#"{{"version":1,"reader":"{reader}","writer":"{writer}","extra":1}}"#),
+            "not json".to_owned(),
+        ] {
+            assert_eq!(parse_office_groups(bad.as_bytes()), None, "{bad}");
         }
     }
 }

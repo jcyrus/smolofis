@@ -53,6 +53,10 @@ CONFIG = ETC / 'office-files.json'
 # not cut-over member never competes with the standalone server for its address.
 PENDING = ETC / 'office-files.pending.json'
 MANAGED_GROUPS = ETC / 'managed-groups.json'
+OFFICE_PERMISSIONS = ETC / 'office-permissions'
+OFFICE_GROUPS = ETC / 'office-groups.json'
+CONSOLE_UNITS = ('smolofis-admin-worker.service', 'smolofis-console-preview.service')
+CONSOLE_HTTPS = 'smolofis-console-https-preview.service'
 DIRECTORY_CONF = DATA / 'directory' / 'domain' / 'etc' / 'smb.conf'
 MIGRATION = DATA / 'office-files' / 'migration'
 CUTOVER = MIGRATION / 'cutover.json'
@@ -569,6 +573,68 @@ def start_standalone(policy):
     docker('start', STANDALONE)
 
 
+# --------------------------------------------------------- console handover --
+#
+# Before cutover the console runs in standalone Office mode (the persistent
+# office-permissions marker): the worker edits the standalone server's
+# smb.conf. Once the member serves, that container is stopped, so the console
+# must leave standalone mode. People then manages Office access through
+# directory group membership, using the viewer and editor groups recorded in
+# office-groups.json. Rollback puts both back as they were.
+
+def office_group_pair(office):
+    """GUIDs of the Office share's viewer and editor groups, or None."""
+    for share in office['shares']:
+        if share['name'].lower() == 'office' and share['read_group'] and share['write_group']:
+            reader, writer = group_guid(share['read_group']), group_guid(share['write_group'])
+            require(reader and writer, f'the {share["name"]} groups are missing from the directory')
+            return reader, writer
+    return None
+
+
+def restart_console():
+    if not systemd_control():
+        return
+    https = subprocess.run(['systemctl', 'is-active', '--quiet', CONSOLE_HTTPS], timeout=30).returncode == 0
+    subprocess.run(['systemctl', 'daemon-reload'], check=True, timeout=60)
+    subprocess.run(['systemctl', 'try-restart', *CONSOLE_UNITS], check=True, timeout=120)
+    if https:
+        subprocess.run(['systemctl', 'start', CONSOLE_HTTPS], check=True, timeout=60)
+
+
+def console_to_member(office, record):
+    """Leave standalone mode and point People at the Office groups.
+
+    Records what it changes in the cutover record first, so a rollback after an
+    interruption can undo it."""
+    pair = office_group_pair(office)
+    record['console'] = {
+        'office_permissions': OFFICE_PERMISSIONS.exists(),
+        'office_groups_previous': OFFICE_GROUPS.read_text() if OFFICE_GROUPS.exists() else None,
+    }
+    write_json(CUTOVER, record, 0o600)
+    if pair:
+        write_json(OFFICE_GROUPS, {'version': 1, 'reader': pair[0], 'writer': pair[1]})
+    OFFICE_PERMISSIONS.unlink(missing_ok=True)
+    restart_console()
+    return {'standalone_mode': False, 'office_groups': bool(pair)}
+
+
+def console_to_standalone(record):
+    console = record.get('console')
+    if not console:
+        return
+    previous = console['office_groups_previous']
+    if previous is None:
+        OFFICE_GROUPS.unlink(missing_ok=True)
+    else:
+        write_atomic(OFFICE_GROUPS, previous)
+        OFFICE_GROUPS.chmod(0o644)
+    if console['office_permissions'] and not OFFICE_PERMISSIONS.exists():
+        os.close(os.open(OFFICE_PERMISSIONS, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    restart_console()
+
+
 def migrate_cutover(confirm, allow_empty):
     require(not CUTOVER.exists(), 'already cut over; use migrate-rollback first')
     require(PENDING.exists(), 'run migrate-prepare first')
@@ -629,6 +695,13 @@ def migrate_cutover(confirm, allow_empty):
     write_json(CUTOVER, record, 0o600)
     plan.update(backup=str(backup), state='completed',
                 next='check access from a client; migrate-rollback restores the standalone server')
+    # Files are already served by the member; a console problem must not undo that.
+    try:
+        plan['console'] = console_to_member(office, record)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        plan['console_warning'] = (f'the console is still in standalone mode: {error}. Remove '
+                                   f'{OFFICE_PERMISSIONS}, run systemctl daemon-reload and restart '
+                                   + ' and '.join(CONSOLE_UNITS))
     return plan
 
 
@@ -640,6 +713,7 @@ def rollback_from(record, office):
     if snapshot.exists():
         acl_restore(json.loads(snapshot.read_text()))
     start_standalone(record['standalone_restart_policy'])
+    console_to_standalone(record)
     os.replace(CUTOVER, MIGRATION / f'rolled-back-{record["started"]}.json')
 
 
@@ -650,7 +724,8 @@ def migrate_rollback(confirm):
     report = {'cutover': record, 'confirmed': confirm,
               'steps': ['stop the member', f'move {CONFIG.name} back to {PENDING.name}',
                         'restore file modes and ACLs from the backup',
-                        f'start {STANDALONE} with restart policy {record["standalone_restart_policy"]}']}
+                        f'start {STANDALONE} with restart policy {record["standalone_restart_policy"]}',
+                        'return the console to standalone Office mode as it was before cutover']}
     if not confirm:
         report['next'] = 'run again with --confirm'
         return report

@@ -19,6 +19,8 @@
 #   - migrate-rollback brings the standalone server and its "office" login
 #     back and restores file modes and ACLs exactly
 #   - a second cutover succeeds after a rollback
+#   - cutover takes the console out of standalone Office mode and records the
+#     Office viewer and editor groups for People; rollback puts it back
 #
 # Usage:
 #   scripts/dev/office-migrate-lab.sh        # run every check, clean up
@@ -205,6 +207,19 @@ docker exec "${DC}" samba-tool group addmembers "Office Editors" alice >/dev/nul
 docker exec "${DC}" samba-tool group addmembers "Public Editors" alice >/dev/null
 docker exec "${DC}" samba-tool group addmembers "Office Viewers" rita >/dev/null
 before=$(snapshot)
+# The appliance console runs in standalone Office mode before the migration.
+host 'install -m 0600 /dev/null etc/office-permissions'
+# managed-groups.json form of a directory group's objectGUID.
+group_guid() { docker exec "${DC}" samba-tool group show "$1" --attributes=objectGUID \
+    | awk '/^objectGUID:/ {print $2}' | python3 -c 'import sys,uuid; print(uuid.UUID(sys.stdin.read().strip()).bytes_le.hex())'; }
+expected_groups=$(printf '{"version": 1, "reader": "%s", "writer": "%s"}' \
+    "$(group_guid 'Office Viewers')" "$(group_guid 'Office Editors')")
+check_console_member() {
+    host '! test -e etc/office-permissions' || die "cutover left the console in standalone Office mode"
+    python3 -c 'import json,sys; assert json.loads(sys.argv[1]) == json.loads(sys.argv[2]), sys.argv[1:]' \
+        "$(host 'cat etc/office-groups.json')" "${expected_groups}" \
+        || die "office-groups.json does not name the Office Viewers and Editors groups"
+}
 
 check_member() {
     expect_ok "${DC}" Office alice 'get old.txt /tmp/a.txt; put /tmp/new.txt new.txt; cd Projects; put /tmp/new.txt by-alice.txt; get plan.txt /tmp/p.txt'
@@ -227,7 +242,9 @@ grep -q '"state": "completed"' <<<"${result}" || die "cutover did not complete: 
     || die "the standalone server is still running or would restart"
 host 'test -s etc/office-files.json && ! test -e etc/office-files.pending.json' || die "cutover did not move the config into place"
 check_member
+check_console_member
 pass "cutover: same address and share names; alice writes, rita reads files from before the migration, oscar, other hosts and the old office login are refused, guests read Public"
+pass "cutover took the console out of standalone Office mode and recorded the Office groups for People"
 
 result=$(office_files migrate-rollback --confirm 2>"${TMPDIR:-/tmp}/migrate-lab.log") \
     || { cat "${TMPDIR:-/tmp}/migrate-lab.log" >&2; die "rollback failed"; }
@@ -241,11 +258,14 @@ expect_ok "${DC}" Public guest 'get notice.txt /tmp/back2.txt'
 after=$(snapshot)
 missing=$(comm -23 <(sort <<<"${before}") <(sort <<<"${after}"))
 [[ -z "${missing}" ]] || die "rollback did not restore modes and ACLs exactly:"$'\n'"${missing}"
+host 'test -f etc/office-permissions && ! test -s etc/office-permissions && test "$(stat -c %a etc/office-permissions)" = 600 && ! test -e etc/office-groups.json' \
+    || die "rollback did not return the console to standalone Office mode"
 pass "rollback: the standalone server and the office login are back, and modes and ACLs match the pre-cutover snapshot"
 
 office_files migrate-cutover --confirm >/dev/null 2>"${TMPDIR:-/tmp}/migrate-lab.log" \
     || { cat "${TMPDIR:-/tmp}/migrate-lab.log" >&2; die "the second cutover failed"; }
 check_member
+check_console_member
 pass "a second cutover after a rollback serves the same access"
 
 log "all checks passed"

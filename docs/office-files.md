@@ -142,9 +142,10 @@ share names from the same address and folders.
    it next to the standalone server.
 
 2. **Give people access.** Create a personal directory account for each person
-   in the console's People page and add them to the share groups. Membership
-   changes in the console also need its `directory-writes.conf` opt-in
-   ([admin UI plan](admin-ui-plan.md)). Without it, use
+   in the console's People page and add them to the share groups with **Edit
+   group membership**. Account and membership changes need the
+   [People account changes](admin-production-setup.md#people-account-changes)
+   opt-in (`/etc/smolofis/directory-writes`). Without it, use
    `sudo samba-tool group addmembers "Office Editors" <user> --configfile=/var/lib/smolofis/directory/domain/etc/smb.conf`.
    The shared standalone login does not carry over.
 
@@ -165,6 +166,16 @@ share names from the same address and folders.
    does not serve with a trusted directory connection within two minutes, it
    rolls back on its own.
 
+   Once the member serves, cutover hands the console over. It removes the
+   `/etc/smolofis/office-permissions` marker, so Shared Folders stops editing
+   the stopped standalone server. It writes `/etc/smolofis/office-groups.json`
+   with the Office share's viewer and editor group GUIDs, so People shows
+   **Enable viewing** and **Allow editing** for each person. Then it reloads
+   systemd and restarts the admin worker and the private console (and starts
+   the HTTPS console again if it was running). If this step fails, file
+   access stays on the member and the result's `console_warning` says what to
+   do by hand.
+
 4. **Roll back** if needed:
 
    ```bash
@@ -173,7 +184,9 @@ share names from the same address and folders.
 
    This stops the member and moves `office-files.json` back to the pending
    file. It restores the files' modes and ACLs from the backup, then starts the
-   standalone container with its original restart policy. Files created after
+   standalone container with its original restart policy. It puts the
+   console back as it was: the `office-permissions` marker returns and
+   `office-groups.json` is removed or restored. Files created after
    cutover stay. The standalone accounts and passwords come back unchanged,
    because cutover only stops that container.
 

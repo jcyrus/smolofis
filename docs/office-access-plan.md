@@ -177,7 +177,14 @@ only this appliance uses.
 - [ ] Point `/etc/smolofis/shared-folders-ssh.json` at the member's local SSH
       endpoint and pin its host key, using the existing pinned-SSH transport,
       so Shared Folders manages the member. Keep the worker's cgroup network
-      restriction proven in M4.
+      restriction proven in M4. Deferred on 2026-12-22 until staff need to
+      create new shared folders from the console: Office and Public access is
+      managed through People group membership after cutover.
+- [x] Cutover hands the console over: it removes the `office-permissions`
+      marker, writes `/etc/smolofis/office-groups.json` so People shows
+      per-person Office access, and restarts the worker and console. Rollback
+      restores both. Proven in `scripts/dev/office-migrate-lab.sh`; the People
+      lifecycle install check reads the groups from that file.
 - [ ] Native Windows check against the member (needs a Windows machine).
 - [ ] Run the migration on the appliance: prepare, add people, cut over in a
       maintenance window.
