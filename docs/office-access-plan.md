@@ -177,6 +177,39 @@ Existing `\\192.168.1.17\office` and `smb://192.168.1.17/office` addresses
 work unchanged. Offboarding a person ends their live SMB session. Rolling back
 restores the standalone accounts.
 
+### 2d. Gitea signs in through the directory
+
+Observed on 2026-12-22: the appliance's Gitea has one account, the local
+administrator `smolofis` (`admin@smolofis.local`, no two-factor
+authentication), and `gitea admin auth list` shows no sign-in sources.
+Directory accounts cannot sign in to Gitea, so the acceptance above (one
+password for files, Gitea and the console) cannot pass yet. The M0 lab proved
+the method: an LDAPS source verified against the directory CA
+(`scripts/dev/identity/vm/configure-gitea.py`).
+
+- [ ] Rotate the initial `smolofis` password, which was exposed on
+      2026-12-21, and enable two-factor authentication. Keep `smolofis` as the
+      local break-glass administrator. Remove `GITEA_ADMIN_PASSWORD` from
+      `/etc/smolofis/admin.env` once the new password is stored elsewhere.
+- [ ] Add `smolofis-admin gitea-directory {plan|apply --confirm}`. It adds one
+      LDAPS source pointing at the appliance directory
+      (`<hostname>.<dns_domain>:636`, from `directory-plan.json`). It binds
+      with a dedicated read-only account, not the console reader, so either
+      can be rotated alone. The user filter admits enabled members of an
+      application access group (`SmolOfis Gitea Users`). No directory group
+      grants Gitea administrator rights.
+- [ ] Make the directory CA trust survive container recreation: bind-mount
+      `/etc/smolofis/directory-tls/ca.pem` into the Gitea container through the
+      stack definition. Running `update-ca-certificates` inside the container
+      is lost when the container is recreated.
+- [ ] Extend the install test: a directory user in the access group signs in
+      to Gitea without administrator rights; a user outside the group and a
+      disabled user are refused; the source still works after a signed update.
+
+**Acceptance:** a person signs in to Gitea with their directory password, a
+disabled directory account cannot sign in, and the local administrator
+remains available with two-factor authentication.
+
 ---
 
 ## Step 3 — The console on the LAN over HTTPS
