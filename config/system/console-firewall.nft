@@ -1,0 +1,14 @@
+#!/usr/sbin/nft -f
+# Keeps the enrolled console backend (port 8091) off the LAN and the tailnet.
+# Loopback serves Tailscale Serve; Docker bridges serve Traefik when the LAN
+# console is opted in (/etc/smolofis/console-lan). Separate from the
+# "inet smolofis" table, which smolofis-admin rebuilds for port 8090.
+table inet smolofis_console
+delete table inet smolofis_console
+table inet smolofis_console {
+    chain input {
+        type filter hook input priority filter; policy accept;
+        tcp dport 8091 iifname { "lo", "docker0", "br-*" } accept
+        tcp dport 8091 drop
+    }
+}

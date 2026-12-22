@@ -12,6 +12,7 @@
 #   sudo smolofis-admin timezone Asia/Ho_Chi_Minh   # scheduled jobs follow this
 #   systemd-ask-password 'Office admin password:' | sudo smolofis-admin console-enroll username
 #   sudo smolofis-admin console-status|console-lock
+#   sudo smolofis-admin console-lan enable|disable|status   # console over LAN HTTPS via Traefik
 #   sudo smolofis-admin console-audit-init|console-audit-archive
 #   sudo smolofis-admin directory-prepare|directory-status
 
@@ -103,6 +104,46 @@ provision_coolify() {
             $settings->save();
         }
     ' >/dev/null
+}
+
+# console_lan enable|disable|status: serve the enrolled console to Traefik for
+# LAN HTTPS. The marker is the persistent opt-in; the backend reads it at start
+# and smolofis-firstboot keeps the Traefik route in step with it on every boot.
+readonly CONSOLE_LAN_MARKER=/etc/smolofis/console-lan
+readonly CONSOLE_LAN_ROUTE=/var/lib/smolofis/coolify/proxy/dynamic/smolofis-console.yaml
+console_lan() {
+    local backend=smolofis-console-preview.service https=smolofis-console-https-preview.service
+    case "$1" in
+        enable)
+            systemctl is-active --quiet smolofis-console-firewall.service \
+                || die "smolofis-console-firewall.service is not active; port 8091 would reach the LAN"
+            install -o root -g root -m 0600 /dev/null "${CONSOLE_LAN_MARKER}"
+            install -D -m 0644 /usr/share/smolofis/traefik/smolofis-console.yaml "${CONSOLE_LAN_ROUTE}"
+            ;;
+        disable)
+            rm -f "${CONSOLE_LAN_MARKER}" "${CONSOLE_LAN_ROUTE}"
+            ;;
+        status)
+            local listening
+            listening="$(ss -Hltn 'sport = :8091' | awk '{print $4}' | paste -sd ' ' -)"
+            printf 'marker    %s\n' "$([[ -f "${CONSOLE_LAN_MARKER}" ]] && echo present || echo absent)"
+            printf 'route     %s\n' "$([[ -f "${CONSOLE_LAN_ROUTE}" ]] && echo installed || echo absent)"
+            printf 'firewall  %s\n' "$(systemctl is-active smolofis-console-firewall.service)"
+            printf 'backend   %s %s\n' "$(systemctl is-active "${backend}")" "${listening:-not listening}"
+            printf 'origins   %s\n' "$(python3 -c 'import json, sys; c = json.load(open(sys.argv[1])); print(" ".join(c.get("origins") or [c.get("origin", "")]))' /etc/smolofis/panel-auth.json 2>/dev/null || echo 'no panel-auth.json')"
+            return 0
+            ;;
+        *) die "usage: smolofis-admin console-lan {enable|disable|status}" ;;
+    esac
+    # The HTTPS unit is bound to the backend and stops with it.
+    if systemctl is-active --quiet "${backend}"; then
+        local https_was_active=0
+        systemctl is-active --quiet "${https}" && https_was_active=1
+        systemctl restart "${backend}"
+        [[ ${https_was_active} -eq 0 ]] || systemctl start "${https}"
+        log "restarted the console backend"
+    fi
+    log "LAN console $1d. Origins in /etc/smolofis/panel-auth.json decide which addresses sign-in accepts; run console-enroll after changing them."
 }
 
 # Traefik reaches the panel through a Docker bridge. Rules are not persisted, so
@@ -205,6 +246,11 @@ case "${1:-}" in
             exec /usr/local/bin/smolofis-panel --auth-audit-init "${LOCAL_AUDIT_BASE}"
         fi
         exec /usr/local/bin/smolofis-panel --auth-audit-archive "${LOCAL_AUDIT_BASE}/events.jsonl" "${LOCAL_AUDIT_BASE}/archives"
+        ;;
+    console-lan)
+        [[ $# -eq 2 ]] || die "usage: smolofis-admin console-lan {enable|disable|status}"
+        console_lan "$2"
+        exit $?
         ;;
     console-access-check)
         [[ $# -eq 1 ]] || die "this command takes no additional arguments"

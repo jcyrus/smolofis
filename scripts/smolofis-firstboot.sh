@@ -159,6 +159,15 @@ http:
           - url: http://host.docker.internal:8090
 EOF
 
+# The LAN console route follows its persistent opt-in, so removing the marker
+# and rebooting takes the route away too.
+if [[ -f /etc/smolofis/console-lan ]]; then
+    install -m 0644 /usr/share/smolofis/traefik/smolofis-console.yaml \
+        "${STATE_ROOT}/coolify/proxy/dynamic/smolofis-console.yaml"
+else
+    rm -f "${STATE_ROOT}/coolify/proxy/dynamic/smolofis-console.yaml"
+fi
+
 # ---------------------------------------------------------------------------
 # Per-device secrets (generated once, then immutable)
 # ---------------------------------------------------------------------------

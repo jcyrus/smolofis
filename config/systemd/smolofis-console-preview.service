@@ -1,7 +1,8 @@
 # Enrolled console. Started by private transport or explicitly for local checks.
 [Unit]
-Description=SmolOfis enrolled console preview (loopback only)
-After=network.target
+Description=SmolOfis enrolled console preview
+After=network.target smolofis-console-firewall.service
+Requires=smolofis-console-firewall.service
 
 [Service]
 Type=exec
@@ -31,5 +32,7 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
-# No Install section. --private-console fixes 127.0.0.1:8091 and requires the
-# root-owned /etc/smolofis/panel-auth.json and panel-enrollment.json files.
+# No Install section. --private-console fixes 127.0.0.1:8091, or 0.0.0.0:8091
+# for Traefik when the root-owned /etc/smolofis/console-lan marker opts in. It
+# requires the root-owned /etc/smolofis/panel-auth.json and
+# panel-enrollment.json files.
