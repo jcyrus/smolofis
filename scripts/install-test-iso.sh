@@ -1185,7 +1185,8 @@ fingerprint=$(guest "$FINAL_PASSWORD" "cat /var/lib/smolofis/web-ca-public/finge
 trust_page=$(curl -fsS --max-time 10 "http://127.0.0.1:${PROXY_PORT}/trust") || die "/trust did not load"
 grep -qF "SHA-256 ${fingerprint}" <<<"$trust_page" || die "/trust does not show the web CA fingerprint"
 trust_crt=$(curl -fsS --max-time 10 "http://127.0.0.1:${PROXY_PORT}/trust/smolofis-ca.crt") || die "/trust did not serve the CA certificate"
-[[ "$trust_crt" == "$(guest "$FINAL_PASSWORD" "cat /var/lib/smolofis/web-ca/ca.crt")" ]] \
+# The CA directory is root-only (0700), so read the private copy with sudo.
+[[ "$trust_crt" == "$(guest "$FINAL_PASSWORD" "sudo cat /var/lib/smolofis/web-ca/ca.crt")" ]] \
   || die "/trust served a different certificate"
 log "PASS  the device web CA certificate is trusted by name and LAN address, and /trust serves it with its fingerprint"
 if curl -sS --max-time 5 "http://127.0.0.1:${CONSOLE_PORT}/" >/dev/null 2>&1; then
