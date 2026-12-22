@@ -114,15 +114,17 @@ appliance's `0.1.0-dev.124`.
       on `system-b`, reached ready in about 80 seconds and promoted the slot.
       The hand-installed GitHub Actions runner survived.
 
-- [x] Follow [Standalone Office permissions](admin-production-setup.md#standalone-office-permissions):
-      install `config/systemd/smolofis-admin-worker.service.d/office-permissions.conf`
-      and `config/systemd/smolofis-console-preview.service.d/office-permissions.conf`
-      under `/etc/systemd/system/<unit>.d/`, enable the journal, run
-      `systemctl daemon-reload`, and restart both units.
-      Done on 2026-12-21; the journal was already initialized. The HTTPS unit
-      is bound to the console backend and stops with it, so check it after
-      the restart and start it again if needed. The helper's inventory
-      returned the Office share with a single shared account, `office`.
+- [x] Follow [Standalone Office permissions](admin-production-setup.md#standalone-office-permissions)
+      by hand: on 2026-12-21 the two `office-permissions.conf` drop-ins were
+      copied under `/etc/systemd/system/<unit>.d/` and both units restarted.
+      The journal was already initialized. The helper's inventory returned the
+      Office share with a single shared account, `office`.
+- [ ] Replace that hand install with the persistent opt-in. The root
+      filesystem's writable layer is a tmpfs (`upperdir=/run/live/overlay/rw`),
+      so the copied drop-ins disappear at the next reboot or update. Once a
+      nightly ships the `smolofis-office-permissions` generator, update and run
+      `sudo install -o root -g root -m 0600 /dev/null /etc/smolofis/office-permissions`,
+      then reload systemd and restart both units.
 - [ ] Confirm that `/console/shares` lists `office` and `public` with their
       accounts, and that a write-access change is visible from a Windows or
       macOS client after it reconnects.
@@ -369,9 +371,12 @@ appliance.
 
 - [ ] Change the initial Gitea and Coolify passwords if they were never changed
       in the apps. They were exposed in a review session on 2026-12-21.
-- [ ] Confirm that the hand-installed GitHub Actions runner
-      (`/home/smolofis/runners/sync-runner`, unit in `/etc/systemd/system`)
-      survives a signed A/B update. Otherwise, make it a supported add-on.
+- [ ] Make the GitHub Actions runner a supported add-on. Its system unit in
+      `/etc/systemd/system` is lost at every reboot (the root overlay's writable
+      layer is a tmpfs). It comes back only because the user unit
+      `~/.config/systemd/user/sync-runner-ensure.service` runs
+      `/home/smolofis/bin/bootstrap-devtools.sh` at boot (lingering is enabled), which also reinstalls
+      development tools from the network on each boot.
 - [ ] Add `cyrus` to `SmolOfis Console Administrators` if that account should
       administer the appliance, instead of sharing `console-admin`.
 
