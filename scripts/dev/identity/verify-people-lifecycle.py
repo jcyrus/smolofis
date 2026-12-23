@@ -33,6 +33,11 @@ CONFIG = Path('/etc/smolofis')
 DOMAIN = Path('/var/lib/smolofis/directory/domain')
 CONSOLE = 'console.iso-people.ts.net'
 ORIGIN = 'https://' + CONSOLE
+# The console on the office network (plan step 3): Traefik on 443 with the
+# device web CA, next to the tailnet origin.
+LAN_CONSOLE = 'smolofis.local'
+LAN_ORIGIN = 'https://' + LAN_CONSOLE
+WEB_CA = Path('/var/lib/smolofis/web-ca')
 DIRECTORY_HOST = 'smolofis-dc.office.smolofis.test'
 TARGET = 'iso-people-office'
 OWNER = 'iso-people-owner'
@@ -134,6 +139,93 @@ class LocalHttps(http.client.HTTPSConnection):
     def connect(self):
         sock = socket.create_connection(('127.0.0.1', 18443), timeout=self.timeout)
         self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+class TraefikHttps(http.client.HTTPSConnection):
+    def connect(self):
+        sock = socket.create_connection(('127.0.0.1', 443), timeout=self.timeout)
+        # Python sends no server name for an IP address and checks it against
+        # the certificate's IP names, as browsers do.
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+def lan_sign_in(password):
+    """Sign in to the enrolled console over the office network, as staff will.
+
+    The request goes through Coolify's Traefik on port 443 and trusts only the
+    device web CA, so this proves the route, the certificate, the 0.0.0.0
+    backend behind the port 8091 firewall, and the Host and Origin checks
+    against `origins` together.
+    """
+    with ExitStack() as cleanup:
+        # The fixture pauses every container; Traefik must answer for this check.
+        if change_pause('unpause', 'coolify-proxy'):
+            cleanup.callback(change_pause, 'pause', 'coolify-proxy')
+        # An administrator's shell, not this script's umask 077.
+        cleanup.callback(os.umask, os.umask(0o022))
+        cleanup.callback(lan_clean_up)
+        lan_steps(password)
+
+
+def lan_clean_up():
+    run('smolofis-admin', 'console-lan', 'disable')
+    for path in (WEB_CA, Path('/var/lib/smolofis/web-ca-public')):
+        shutil.rmtree(path, ignore_errors=True)
+    Path('/etc/issue.d/50-smolofis-web-ca.issue').unlink(missing_ok=True)
+    proxy = Path('/var/lib/smolofis/coolify/proxy')
+    for path in [*(proxy / 'certs').glob('smolofis-console.*'), proxy / 'dynamic' / 'smolofis-console-tls.yaml']:
+        path.unlink(missing_ok=True)
+
+
+def lan_steps(password):
+    run('smolofis-admin', 'console-lan', 'enable')
+    run('smolofis-admin', 'web-ca', 'init')
+    context = ssl.create_default_context(cafile=str(WEB_CA / 'ca.crt'))
+    lan_address = json.loads(run('python3', '-I', '/usr/local/lib/smolofis/web_ca.py', 'status'))[
+        'lan_addresses'][0]
+
+    def lan(path, *, host=LAN_CONSOLE, origin=LAN_ORIGIN, fields=None, session=None):
+        headers = {'Origin': origin}
+        data = None
+        if session:
+            headers['Cookie'] = session
+        if fields is not None:
+            headers['Cookie'] = 'smolofis_login=' + fields['csrf']
+            headers['Content-Type'] = 'application/x-www-form-urlencoded'
+            data = urllib.parse.urlencode(fields)
+        client = TraefikHttps(host, timeout=25, context=context)
+        try:
+            client.request('POST' if data is not None else 'GET', path, data, headers)
+            response = client.getresponse()
+            return response.status, response.read(), response.headers
+        finally:
+            client.close()
+
+    # Traefik reloads its files, and the backend restarts on 0.0.0.0.
+    deadline = time.monotonic() + 60
+    while True:
+        try:
+            if lan('/auth/login')[0] == 200:
+                break
+        except OSError:
+            pass
+        assert time.monotonic() < deadline, 'the console did not answer over LAN HTTPS'
+        time.sleep(1)
+    status, _, headers = lan('/auth/login')
+    csrf = read_cookie(headers, 'smolofis_login').value
+    # A form from the tailnet origin cannot be sent to the office-network host.
+    assert lan('/auth/login', origin=ORIGIN,
+               fields={'username': OWNER, 'password': password, 'csrf': csrf})[0] == 403
+    status, _, headers = lan('/auth/login', fields={'username': OWNER, 'password': password, 'csrf': csrf})
+    assert status == 303, status
+    cookie = read_cookie(headers, 'smolofis_session')
+    assert cookie['secure'] and cookie['httponly']
+    status, html, _ = lan('/console/services', session='smolofis_session=' + cookie.value)
+    assert status == 200 and b'data-office-service="runner"' in html
+    # The certificate names the LAN address, but `origins` does not: refused.
+    assert lan('/auth/login', host=lan_address, origin='https://' + lan_address)[0] == 421
+    print('PASS: an administrator signs in over LAN HTTPS through Traefik with the device web CA;'
+          ' other origins and unlisted hosts are refused')
 
 
 def read_cookie(headers, name):
@@ -958,6 +1050,8 @@ def exercise(db, tls, passwords, uid):
             status, body, _ = request('/api/operations')
             assert status == 200 and json.loads(body)['operations'] == completed
             assert all(password.encode() not in body for password in passwords.values())
+            # Last: turning on the office-network console restarts the backend.
+            lan_sign_in(passwords[OWNER])
             return completed, added
         finally:
             proxy.shutdown()
@@ -998,7 +1092,7 @@ def prepare(tls):
         os.chown(reader, 0, account.pw_gid)
         reader.chmod(0o640)
         write_json(policy, [guid(entry(db, name)) for name in (OFFICE_GROUP, EDITORS, ADMIN_GROUP)], 0o644)
-        write_json(config, {'origin': ORIGIN, 'directory': {
+        write_json(config, {'origins': [ORIGIN, LAN_ORIGIN], 'directory': {
             'url': 'ldaps://' + DIRECTORY_HOST, 'realm': 'OFFICE.SMOLOFIS.TEST', 'base_dn': base,
             'admin_group_dn': str(entry(db, ADMIN_GROUP).dn), 'reader_dn': str(entry(db, READER).dn),
             'ca_file': str(ca), 'reader_password_file': str(reader),

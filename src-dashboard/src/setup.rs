@@ -194,6 +194,17 @@ async fn directory_service_active() -> bool {
     .unwrap_or(false)
 }
 
+/// The private transport's host: exactly one configured origin must be this
+/// node's MagicDNS name. Office-network origins (plan step 3) may sit beside it.
+fn tailnet_host(origin: Option<String>, origins: Option<Vec<String>>) -> Option<String> {
+    let tailnet: Vec<String> = crate::auth::configured_origins(origin, origins)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|origin| crate::transport::private_host(origin).ok())
+        .collect();
+    (tailnet.len() == 1).then(|| tailnet[0].clone())
+}
+
 pub async fn command() -> Result<()> {
     enrollment::require_root()?;
     let mut report = Report::new();
@@ -234,13 +245,7 @@ pub async fn command() -> Result<()> {
     let mut directory = None;
     let mut readable = false;
     if let Some(config) = configuration {
-        // Exactly one configured origin must be this node's MagicDNS name.
-        let tailnet: Vec<String> = crate::auth::configured_origins(config.origin, config.origins)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|origin| crate::transport::private_host(origin).ok())
-            .collect();
-        origin = (tailnet.len() == 1).then(|| tailnet[0].clone());
+        origin = tailnet_host(config.origin, config.origins);
         if let Some((_, gid)) = panel {
             readable = panel_can_read(Path::new(CONFIG), gid).is_ok()
                 && panel_can_read(&config.directory.ca_file, gid).is_ok()
@@ -371,6 +376,29 @@ mod tests {
         assert!(account(valid, "smolofis-panel:x:994:\nalias:x:994:\n").is_none());
         assert!(account(valid, "smolofis-panel:x:994:\nsmolofis-panel:x:994:\n").is_none());
     }
+    #[test]
+    fn office_network_origins_beside_the_tailnet_origin_pass_the_setup_check() {
+        let tailnet = "https://smolofis.tail72ba9d.ts.net";
+        let office = [tailnet, "https://smolofis.local", "https://192.168.1.254"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(
+            tailnet_host(None, Some(office)).as_deref(),
+            Some("smolofis.tail72ba9d.ts.net")
+        );
+        assert_eq!(
+            tailnet_host(Some(tailnet.into()), None).as_deref(),
+            Some("smolofis.tail72ba9d.ts.net")
+        );
+        // Without a tailnet origin, or with two, the private transport has no host.
+        let lan_only = vec!["https://smolofis.local".to_owned()];
+        assert_eq!(tailnet_host(None, Some(lan_only)), None);
+        let two = [tailnet, "https://other.tail72ba9d.ts.net"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(tailnet_host(None, Some(two)), None);
+    }
+
     #[test]
     fn report_never_claims_readiness_with_a_failed_prerequisite_or_enables_services() {
         let mut report = Report::new();

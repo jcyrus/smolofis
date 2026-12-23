@@ -278,10 +278,17 @@ remains available with two-factor authentication.
       `/console` and `/auth` redirect to HTTPS. No LAN address is written into
       Traefik; the backend's Host check against `origins` decides.
       See [private access](admin-private-access.md#console-on-the-office-network-opt-in).
-- [ ] The install test proves the route through Traefik, the redirect, and
-      that port 8091 stays closed to a LAN client. It uses a stand-in listener,
-      so it does not prove an enrolled sign-in over LAN HTTPS; that needs 3c's
-      certificate.
+- [x] The install test proves the route through Traefik, the redirect, and
+      that port 8091 stays closed to a LAN client, with a stand-in listener.
+      With the route installed, an app's own Host rule still wins over the
+      catch-all, and Gitea (`:3000`) and Coolify (`:8000`) still answer.
+- [x] The installed-image People check signs in to the real enrolled console
+      over LAN HTTPS: `origins` lists the `ts.net` origin and
+      `https://smolofis.local`, `console-lan` and the device web CA are on,
+      and the request goes through Traefik on 443 trusting only the web CA. A
+      form from the tailnet origin and the LAN IP address (certified, but not
+      in `origins`) are refused. The setup check that `console-autostart` runs
+      accepts LAN origins beside the single `ts.net` origin (unit test).
 
 ### 3c. A device web CA
 
