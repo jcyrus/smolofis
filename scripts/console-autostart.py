@@ -11,15 +11,16 @@ import sys
 CONFIG = Path('/etc/smolofis')
 ADMIN = '/usr/local/bin/smolofis-admin'
 SYSTEMCTL = '/usr/bin/systemctl'
-CONSOLE_UNITS = ('smolofis-admin-worker.service', 'smolofis-console-preview.service',
-                 'smolofis-console-https-preview.service')
+# The units this script starts. The console runs only when all of them do.
+CONSOLE_UNITS = ('smolofis-admin-worker.service', 'smolofis-console-https-preview.service')
 
 
 def console_running():
     # The setup check refuses a non-empty Tailscale Serve configuration, which the
     # running console's own HTTPS preview holds, so a started console must be detected first.
-    return subprocess.run([SYSTEMCTL, 'is-active', '--quiet', *CONSOLE_UNITS],
-                          timeout=10).returncode == 0
+    # One unit at a time: `systemctl is-active a b` succeeds when any one is active.
+    return all(subprocess.run([SYSTEMCTL, 'is-active', '--quiet', unit], timeout=10).returncode == 0
+               for unit in CONSOLE_UNITS)
 
 
 def main():
@@ -37,19 +38,25 @@ def main():
         if json.load(plan).get('bind_loopback') is not False:
             raise RuntimeError('Automatic startup requires a dedicated-only directory address')
 
+    # Starting an active unit changes nothing, so the directory comes back even
+    # when the console is already up.
+    subprocess.run([SYSTEMCTL, 'start', 'smolofis-directory.service'], check=True, timeout=130)
     if console_running():
         print('Console is already running.')
         return
 
-    subprocess.run([SYSTEMCTL, 'start', 'smolofis-directory.service'], check=True, timeout=130)
     subprocess.run([ADMIN, 'console-setup-check'], check=True, timeout=15,
                    stdout=subprocess.DEVNULL)
     try:
-        subprocess.run([SYSTEMCTL, 'start', 'smolofis-admin-worker.service',
-                        'smolofis-console-https-preview.service'], check=True, timeout=30)
-    except subprocess.SubprocessError:
-        # systemctl can lose its D-Bus connection during boot after the units started.
-        if not console_running():
+        subprocess.run([SYSTEMCTL, 'start', *CONSOLE_UNITS], check=True, timeout=30)
+    except subprocess.CalledProcessError as error:
+        # systemctl can lose its D-Bus connection during boot after the units
+        # started. Only that counts as success; a timeout does not.
+        try:
+            running = console_running()
+        except subprocess.SubprocessError:
+            raise error from None
+        if not running:
             raise
 
 
