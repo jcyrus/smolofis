@@ -502,9 +502,28 @@ if [[ ${PRECACHE_IMAGES} -eq 1 ]]; then
 
         install -d -m 0755 "${ROOTFS}/usr/share/smolofis"
         log "  exporting images to ${ROOTFS}/usr/share/smolofis/core-images.tar..."
-        docker save "${DOCKER_STACK_IMAGES[@]}" "${office_files_image}" \
+        # Save only the platform pulled above. Without --platform the bundle
+        # can name the image index of every platform while holding the blobs
+        # of one; Coolify 4.7.13 then loaded as a tag without its config and
+        # could not start.
+        docker save --platform "linux/${ARCH}" "${DOCKER_STACK_IMAGES[@]}" "${office_files_image}" \
             -o "${ROOTFS}/usr/share/smolofis/core-images.tar"
         chmod 0644 "${ROOTFS}/usr/share/smolofis/core-images.tar"
+        # Every image the bundle names must carry its config and layers, or
+        # firstboot would load a tag that cannot run.
+        python3 - "${ROOTFS}/usr/share/smolofis/core-images.tar" <<'PYCHECK' \
+            || die "pre-cached images bundle is incomplete"
+import json, sys, tarfile
+with tarfile.open(sys.argv[1]) as bundle:
+    names = set(bundle.getnames())
+    images = json.load(bundle.extractfile("manifest.json"))
+missing = [(tags, blob) for image in images
+           for tags in [",".join(image.get("RepoTags") or ["untagged"])]
+           for blob in [image["Config"], *image["Layers"]] if blob not in names]
+for tags, blob in missing:
+    print(f"missing {blob} for {tags}", file=sys.stderr)
+sys.exit(1 if missing or not images else 0)
+PYCHECK
         log "  pre-cached images bundle: $(du -h "${ROOTFS}/usr/share/smolofis/core-images.tar" | cut -f1)"
     fi
 fi
