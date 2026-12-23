@@ -15,6 +15,23 @@ pub struct Connection {
 
 pub struct Share {
     pub name: String,
+    /// Members can open the folder and read it.
+    pub read_group: Option<String>,
+    /// Members can open the folder, read it and change it.
+    pub write_group: Option<String>,
+    /// Anyone on an allowed network reads it without signing in, and every
+    /// directory account reads it after signing in.
+    pub guest_read: bool,
+}
+
+/// Who opens a shared folder, for the Shared folders page.
+pub struct FolderAccess<'a> {
+    pub share: &'a Share,
+    /// Enabled people who can edit, by name; `None` when the directory could
+    /// not be read, so the page names the group instead of guessing.
+    pub editors: Option<Vec<&'a str>>,
+    /// Enabled people who can view but not edit.
+    pub viewers: Option<Vec<&'a str>>,
 }
 
 impl Connection {
@@ -31,6 +48,50 @@ impl Connection {
 
     pub fn mac_address(&self, share: &Share) -> String {
         format!("smb://{}/{}", self.address, share.name)
+    }
+
+    /// Each share with the enabled people who edit or view it.
+    pub fn folders<'a>(
+        &'a self,
+        inventory: Option<&'a crate::directory::Inventory>,
+    ) -> Vec<FolderAccess<'a>> {
+        let people: Option<Vec<&crate::directory::Account>> = inventory.map(|inventory| {
+            let mut people: Vec<_> = inventory
+                .people()
+                .into_iter()
+                .filter(|account| account.enabled)
+                .collect();
+            people.sort_by(|a, b| a.name.cmp(&b.name));
+            people
+        });
+        let in_group = |account: &crate::directory::Account, group: &Option<String>| {
+            group
+                .as_ref()
+                .is_some_and(|group| account.memberships.contains(group))
+        };
+        self.shares
+            .iter()
+            .map(|share| FolderAccess {
+                share,
+                editors: people.as_ref().map(|people| {
+                    people
+                        .iter()
+                        .filter(|account| in_group(account, &share.write_group))
+                        .map(|account| account.name.as_str())
+                        .collect()
+                }),
+                viewers: people.as_ref().map(|people| {
+                    people
+                        .iter()
+                        .filter(|account| {
+                            in_group(account, &share.read_group)
+                                && !in_group(account, &share.write_group)
+                        })
+                        .map(|account| account.name.as_str())
+                        .collect()
+                }),
+            })
+            .collect()
     }
 }
 
@@ -75,8 +136,7 @@ fn parse(bytes: &[u8]) -> Option<Connection> {
         name: String,
         read_group: Option<String>,
         write_group: Option<String>,
-        #[serde(rename = "guest_read")]
-        _guest_read: bool,
+        guest_read: bool,
     }
     // The same rules office_files.py applies before it renders the file.
     let domain_ok = |name: &str| {
@@ -116,7 +176,12 @@ fn parse(bytes: &[u8]) -> Option<Connection> {
         shares: raw
             .shares
             .into_iter()
-            .map(|share| Share { name: share.name })
+            .map(|share| Share {
+                name: share.name,
+                read_group: share.read_group,
+                write_group: share.write_group,
+                guest_read: share.guest_read,
+            })
             .collect(),
     })
 }
@@ -150,6 +215,8 @@ pub(crate) mod tests {
         );
         assert_eq!(connection.mac_address(public), "smb://192.168.1.17/Public");
         assert_eq!(connection.shares[0].name, "Office");
+        assert!(public.guest_read && public.read_group.is_none());
+        assert_eq!(public.write_group.as_deref(), Some("Public Editors"));
     }
 
     #[test]
@@ -169,5 +236,46 @@ pub(crate) mod tests {
             br#"{"version":1,"domain":"SMOLOFIS","address":"192.168.1.17","shares":[]}"#
         )
         .is_none());
+    }
+
+    fn account(name: &str, enabled: bool, groups: &[&str]) -> crate::directory::Account {
+        crate::directory::Account {
+            name: name.into(),
+            enabled,
+            staff: true,
+            managed_guid: None,
+            memberships: groups.iter().map(|group| group.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn folders_name_enabled_editors_and_viewers() {
+        let connection = sample();
+        let inventory = crate::directory::Inventory {
+            accounts: vec![
+                account("nguyenthuan", true, &["Office Editors"]),
+                account("cyrus", true, &["Office Editors", "Public Editors"]),
+                account("rita", true, &["Office Viewers"]),
+                account("both", true, &["Office Viewers", "Office Editors"]),
+                account("gone", false, &["Office Editors"]),
+            ],
+            groups: Vec::new(),
+            managed_groups: Vec::new(),
+            limited: false,
+        };
+        let folders = connection.folders(Some(&inventory));
+        assert_eq!(folders[0].share.name, "Office");
+        assert_eq!(
+            folders[0].editors.as_deref(),
+            Some(&["both", "cyrus", "nguyenthuan"][..])
+        );
+        assert_eq!(folders[0].viewers.as_deref(), Some(&["rita"][..]));
+        assert_eq!(folders[1].editors.as_deref(), Some(&["cyrus"][..]));
+        assert_eq!(folders[1].viewers.as_deref(), Some(&[][..]));
+        // Without the directory, names are unknown rather than empty.
+        assert!(connection
+            .folders(None)
+            .iter()
+            .all(|folder| folder.editors.is_none()));
     }
 }
