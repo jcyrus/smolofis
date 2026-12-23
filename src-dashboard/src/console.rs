@@ -125,7 +125,7 @@ async fn page(
         "/console/people" => (
             "people",
             "People & access",
-            "Review office directory accounts and groups.",
+            "Give each person their own sign-in and choose which shared folders they can open.",
         ),
         "/console/services" => (
             "services",

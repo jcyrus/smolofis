@@ -757,21 +757,29 @@ mod tests {
                             Account {
                                 name: "<example>".into(),
                                 enabled: false,
+                                staff: false,
                                 managed_guid: None,
                                 memberships: Vec::new(),
                             },
                             Account {
                                 name: "office-example".into(),
                                 enabled: true,
+                                staff: true,
                                 managed_guid: Some("cd".repeat(16)),
-                                memberships: vec!["Office staff".into()],
+                                memberships: vec!["Office staff".into(), "Public Editors".into()],
                             },
                         ],
-                        groups: vec!["Office staff".into()],
-                        managed_groups: vec![crate::admin_worker::GroupInput {
-                            guid: "de".repeat(16),
-                            name: "Office staff".into(),
-                        }],
+                        groups: vec!["Office staff".into(), "Public Editors".into()],
+                        managed_groups: vec![
+                            crate::admin_worker::GroupInput {
+                                guid: "de".repeat(16),
+                                name: "Office staff".into(),
+                            },
+                            crate::admin_worker::GroupInput {
+                                guid: "ef".repeat(16),
+                                name: "Public Editors".into(),
+                            },
+                        ],
                         limited: true,
                     }),
                     _ => Err(()),
@@ -967,10 +975,20 @@ mod tests {
             assert!(html.contains(value), "missing {value}");
         }
         assert!(!html.contains("<example>"));
+        // Staff are the people list; built-in accounts stay in the collapsed details.
+        let (people, system) = html.split_once("System accounts and groups").unwrap();
+        assert!(people.contains(r#"data-name="office-example""#));
+        assert!(!people.contains("&#60;example&#62;"));
+        assert!(system.contains("&#60;example&#62;"));
+        // A "<Share> Editors" group becomes a folder column with that person's access.
+        assert!(people.contains(r#"<span class="col-access">Public</span>"#));
+        assert!(people.contains("Can edit"));
         server.directory.1.store(0, Ordering::SeqCst);
         let empty = server.request("/console/people", &cookie).await;
         assert_eq!(empty.status(), StatusCode::OK);
-        assert!(empty.text().await.unwrap().contains("No accounts found."));
+        let empty = empty.text().await.unwrap();
+        assert!(empty.contains("No one has been added yet"));
+        assert!(empty.contains("No system accounts found."));
         server.directory.1.store(2, Ordering::SeqCst);
         let unavailable = server.request("/console/people", &cookie).await;
         assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);

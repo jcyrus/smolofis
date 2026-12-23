@@ -473,9 +473,12 @@ configuration mount, the maintenance lock, and the policy above.
 
 ### People account changes
 
-The People page lists directory accounts and groups read-only until account
-changes are opted in. The opt-in adds **Create an account** and, for accounts
-created there, **Reset a password** and **Disable an account**. It needs a prepared directory
+The People page lists office staff, with what each person can open, read-only
+until account changes are opted in. Built-in directory accounts and groups sit
+under **System accounts and groups**. The opt-in adds **Add person**, a
+**No access / View / Edit** choice for each shared folder whose access follows
+directory groups, and, for accounts created there, **Manage** with **Reset
+password**, approved groups and **Disable account**. It needs a prepared directory
 (`smolofis-admin directory-prepare`), a console enrollment, and the
 journal:
 
