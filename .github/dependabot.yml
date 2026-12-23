@@ -1,0 +1,20 @@
+# Proposes image updates for the appliance's application stack. The appliance
+# runs only the versions pinned here (its apps cannot update themselves), so
+# these pull requests are how upstream fixes reach SmolOfis users.
+# scripts/check-image-pins.sh fails CI until scripts/build-image.sh preloads
+# the same versions, so update both files in the pull request.
+version: 2
+updates:
+  - package-ecosystem: docker-compose
+    directory: /config/docker
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: deps
+    ignore:
+      # A PostgreSQL major upgrade needs a dump and restore of Coolify's
+      # database; it is planned work, not a routine bump.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
