@@ -191,6 +191,10 @@ def render_files(office, plan):
             acls.append(f'{share["mount"]}\t{share["write_group"]}\trwx')
         if share['read_group']:
             acls.append(f'{share["mount"]}\t{share["read_group"]}\tr-x')
+        if share['guest_read']:
+            # The guest account ("nobody") reads through its own ACL entry:
+            # a migrated share's files may give "other" no access at all.
+            acls.append(f'{share["mount"]}\t@guest\tr-x')
         if share['encrypt']:
             lines.append('    smb encrypt = required')
         if share['hosts']:

@@ -77,6 +77,13 @@ class RenderTests(unittest.TestCase):
         self.assertIn('guest ok = yes', smb)
         self.assertNotIn('valid users', smb.split('[Public]')[1])
 
+    def test_guest_read_shares_grant_the_guest_account_on_disk(self):
+        guest = render_files(office_config(config(name='Public', read_group=None, guest_read=True,
+                                                  path='/var/lib/smolofis/standalone-smb/public')), PLAN)
+        self.assertIn('/shares/public\t@guest\tr-x', guest['office-files-acl.tsv'].splitlines())
+        private = render_files(office_config(config()), PLAN)
+        self.assertNotIn('@guest', private['office-files-acl.tsv'])
+
     def test_invalid_values_never_reach_smb_conf(self):
         for bad in ({'name': 'Off"ice'}, {'name': 'global'}, {'write_group': 'Editors\n[evil]'},
                     {'path': '/etc'}, {'path': '/var/lib/smolofis/../../etc'}, {'hosts': ['all']},

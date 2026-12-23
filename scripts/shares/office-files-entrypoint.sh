@@ -23,19 +23,32 @@ die() { log "ERROR: $*"; exit 1; }
 install -d -m 0700 /var/lib/samba/private
 install -d -m 0755 /var/cache/samba /run/samba
 
-# Grant directory groups their access on each share root. Default entries make
-# new files and folders inherit the same group access. Existing content is not
-# changed here; a migration applies it once, recursively.
+# The ACL entry name for a row of the ACL table: "g:<gid>" for a directory
+# group, or "u:nobody" for "@guest", the guest account of guest-read shares.
+acl_entry() {
+    local group=$1 gid
+    if [[ "${group}" == "@guest" ]]; then
+        printf 'u:nobody'
+        return 0
+    fi
+    gid="$(getent group "${group}" | cut -d: -f3)" \
+        || die "directory group '${group}' cannot be resolved"
+    [[ -n "${gid}" ]] || die "directory group '${group}' has no ID"
+    printf 'g:%s' "${gid}"
+}
+
+# Grant directory groups (and the guest account on guest-read shares) their
+# access on each share root. Default entries make new files and folders
+# inherit the same access. Existing content is not changed here; a migration
+# applies it once, recursively.
 apply_share_acls() {
     [[ -f "${ACLS}" ]] || return 0
-    local path group perm gid
+    local path group perm entry
     while IFS=$'\t' read -r path group perm; do
         [[ -n "${path}" && "${path}" != \#* ]] || continue
         [[ -d "${path}" ]] || die "share folder ${path} is missing"
-        gid="$(getent group "${group}" | cut -d: -f3)" \
-            || die "directory group '${group}' cannot be resolved"
-        [[ -n "${gid}" ]] || die "directory group '${group}' has no ID"
-        setfacl -m "g:${gid}:${perm},d:g:${gid}:${perm},m::rwx,d:m::rwx" "${path}"
+        entry="$(acl_entry "${group}")"
+        setfacl -m "${entry}:${perm},d:${entry}:${perm},m::rwx,d:m::rwx" "${path}"
     done < "${ACLS}"
 }
 
@@ -44,16 +57,14 @@ apply_share_acls() {
 # files inherit them.
 apply_existing_acls() {
     [[ -f "${ACLS}" ]] || return 0
-    local path group perm gid
+    local path group perm entry
     while IFS=$'\t' read -r path group perm; do
         [[ -n "${path}" && "${path}" != \#* ]] || continue
         [[ -d "${path}" ]] || die "share folder ${path} is missing"
-        gid="$(getent group "${group}" | cut -d: -f3)" \
-            || die "directory group '${group}' cannot be resolved"
-        [[ -n "${gid}" ]] || die "directory group '${group}' has no ID"
+        entry="$(acl_entry "${group}")"
         # X: execute only on directories (and files that already have it).
-        setfacl -R -P -m "g:${gid}:${perm//x/X},m::rwX" "${path}"
-        find "${path}" -type d -exec setfacl -m "d:g:${gid}:${perm},d:m::rwx" {} +
+        setfacl -R -P -m "${entry}:${perm//x/X},m::rwX" "${path}"
+        find "${path}" -type d -exec setfacl -m "d:${entry}:${perm},d:m::rwx" {} +
     done < "${ACLS}"
 }
 
@@ -86,7 +97,7 @@ case "${1:-serve}" in
         apply_existing_acls
         kill -TERM "${winbind_pid}" 2>/dev/null || true
         wait "${winbind_pid}" 2>/dev/null || true
-        log "granted share groups on existing files"
+        log "granted share groups and guest reads on existing files"
         ;;
     serve)
         [[ -s "${SECRETS}" ]] || die "not joined to the directory; run 'smolofis-admin office-files join'"
