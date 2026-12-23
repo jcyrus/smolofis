@@ -50,46 +50,58 @@ impl Connection {
         format!("smb://{}/{}", self.address, share.name)
     }
 
-    /// Each share with the enabled people who edit or view it.
+    /// Each share with the enabled people who edit or view it. Names are
+    /// given only when they are complete: the directory returned its whole
+    /// list, and the group is one the console approved (the directory reports
+    /// memberships of approved groups only). Otherwise the page names the group.
     pub fn folders<'a>(
         &'a self,
         inventory: Option<&'a crate::directory::Inventory>,
     ) -> Vec<FolderAccess<'a>> {
-        let people: Option<Vec<&crate::directory::Account>> = inventory.map(|inventory| {
-            let mut people: Vec<_> = inventory
-                .people()
-                .into_iter()
-                .filter(|account| account.enabled)
-                .collect();
-            people.sort_by(|a, b| a.name.cmp(&b.name));
-            people
-        });
+        let inventory = inventory.filter(|inventory| !inventory.limited);
+        let mut people: Vec<&crate::directory::Account> = inventory
+            .map(|inventory| {
+                inventory
+                    .accounts
+                    .iter()
+                    .filter(|account| account.enabled)
+                    .collect()
+            })
+            .unwrap_or_default();
+        people.sort_by(|a, b| a.name.cmp(&b.name));
+        let approved = |group: &str| {
+            inventory.is_some_and(|inventory| {
+                inventory
+                    .managed_groups
+                    .iter()
+                    .any(|managed| managed.name.eq_ignore_ascii_case(group))
+            })
+        };
         let in_group = |account: &crate::directory::Account, group: &Option<String>| {
-            group
-                .as_ref()
-                .is_some_and(|group| account.memberships.contains(group))
+            group.as_deref().is_some_and(|group| {
+                account
+                    .memberships
+                    .iter()
+                    .any(|member_of| member_of.eq_ignore_ascii_case(group))
+            })
+        };
+        let names = |group: &Option<String>, skip: &Option<String>| -> Option<Vec<&'a str>> {
+            let known =
+                group.as_deref().is_some_and(approved) && skip.as_deref().is_none_or(approved);
+            known.then(|| {
+                people
+                    .iter()
+                    .filter(|account| in_group(account, group) && !in_group(account, skip))
+                    .map(|account| account.name.as_str())
+                    .collect()
+            })
         };
         self.shares
             .iter()
             .map(|share| FolderAccess {
                 share,
-                editors: people.as_ref().map(|people| {
-                    people
-                        .iter()
-                        .filter(|account| in_group(account, &share.write_group))
-                        .map(|account| account.name.as_str())
-                        .collect()
-                }),
-                viewers: people.as_ref().map(|people| {
-                    people
-                        .iter()
-                        .filter(|account| {
-                            in_group(account, &share.read_group)
-                                && !in_group(account, &share.write_group)
-                        })
-                        .map(|account| account.name.as_str())
-                        .collect()
-                }),
+                editors: names(&share.write_group, &None),
+                viewers: names(&share.read_group, &share.write_group),
             })
             .collect()
     }
@@ -248,34 +260,71 @@ pub(crate) mod tests {
         }
     }
 
+    fn group(name: &str) -> crate::admin_worker::GroupInput {
+        crate::admin_worker::GroupInput {
+            guid: "0".repeat(32),
+            name: name.into(),
+        }
+    }
+
+    fn inventory(accounts: Vec<crate::directory::Account>) -> crate::directory::Inventory {
+        crate::directory::Inventory {
+            accounts,
+            groups: Vec::new(),
+            managed_groups: ["Office Viewers", "office editors", "Public Editors"]
+                .into_iter()
+                .map(group)
+                .collect(),
+            limited: false,
+        }
+    }
+
     #[test]
     fn folders_name_enabled_editors_and_viewers() {
         let connection = sample();
-        let inventory = crate::directory::Inventory {
-            accounts: vec![
-                account("nguyenthuan", true, &["Office Editors"]),
-                account("cyrus", true, &["Office Editors", "Public Editors"]),
-                account("rita", true, &["Office Viewers"]),
-                account("both", true, &["Office Viewers", "Office Editors"]),
-                account("gone", false, &["Office Editors"]),
-            ],
-            groups: Vec::new(),
-            managed_groups: Vec::new(),
-            limited: false,
-        };
+        let mut outside = account("console-admin", true, &["Office Editors"]);
+        outside.staff = false;
+        let inventory = inventory(vec![
+            account("nguyenthuan", true, &["office editors"]),
+            account("cyrus", true, &["Office Editors", "Public Editors"]),
+            account("rita", true, &["Office Viewers"]),
+            account("both", true, &["Office Viewers", "Office Editors"]),
+            account("gone", false, &["Office Editors"]),
+            outside,
+        ]);
         let folders = connection.folders(Some(&inventory));
         assert_eq!(folders[0].share.name, "Office");
+        // Accounts made outside the console count; group case does not matter.
         assert_eq!(
             folders[0].editors.as_deref(),
-            Some(&["both", "cyrus", "nguyenthuan"][..])
+            Some(&["both", "console-admin", "cyrus", "nguyenthuan"][..])
         );
         assert_eq!(folders[0].viewers.as_deref(), Some(&["rita"][..]));
         assert_eq!(folders[1].editors.as_deref(), Some(&["cyrus"][..]));
-        assert_eq!(folders[1].viewers.as_deref(), Some(&[][..]));
+        assert_eq!(folders[1].viewers, None);
         // Without the directory, names are unknown rather than empty.
         assert!(connection
             .folders(None)
             .iter()
             .all(|folder| folder.editors.is_none()));
+    }
+
+    #[test]
+    fn folders_name_no_one_unless_the_list_is_complete() {
+        let connection = sample();
+        let mut partial = inventory(vec![account("cyrus", true, &["Office Editors"])]);
+        partial.limited = true;
+        assert!(connection
+            .folders(Some(&partial))
+            .iter()
+            .all(|folder| folder.editors.is_none() && folder.viewers.is_none()));
+        // The directory reports memberships of approved groups only.
+        let mut unapproved = inventory(vec![account("cyrus", true, &["Public Editors"])]);
+        unapproved
+            .managed_groups
+            .retain(|group| group.name != "Public Editors");
+        let folders = connection.folders(Some(&unapproved));
+        assert_eq!(folders[1].editors, None);
+        assert_eq!(folders[0].editors.as_deref(), Some(&[][..]));
     }
 }

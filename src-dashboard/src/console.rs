@@ -420,7 +420,13 @@ mod tests {
             inventory: directory.then(|| crate::directory::Inventory {
                 accounts: vec![account],
                 groups: vec!["Office Editors".into()],
-                managed_groups: Vec::new(),
+                managed_groups: ["Office Viewers", "Office Editors", "Public Editors"]
+                    .into_iter()
+                    .map(|name| crate::admin_worker::GroupInput {
+                        guid: "0".repeat(32),
+                        name: name.into(),
+                    })
+                    .collect(),
                 limited: false,
             }),
             connection,
@@ -463,7 +469,9 @@ mod tests {
         assert!(html.contains("<h2 id=\"folder-1\">Office</h2>"));
         assert!(html.contains("<dt>Can edit</dt><dd>hongtien</dd>"));
         assert!(html.contains("<dt>Can view</dt><dd>No one else.</dd>"));
-        assert!(html.contains("Anyone on the office network, without signing in."));
+        assert!(html.contains(
+            "<dt>Without signing in</dt><dd>Anyone on the office network can view.</dd>"
+        ));
         assert!(html.contains(r"<code>\\192.168.1.17\Public</code>"));
         assert!(html.contains(r#"href="/console/people""#));
         // Without the directory the page names the groups instead of guessing.

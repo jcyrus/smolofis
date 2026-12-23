@@ -145,8 +145,12 @@
   {% else if page == "shares" %}
   {% if member_folders %}{% if let Some(connection) = connection %}
   <div class="member-folders">
-    <p class="member-folders-intro">These folders are on the office file server at {{ connection.address }}. People sign in to them with their own account, as <code>{{ connection.domain }}\</code> followed by their username. {% if account_writes %}</p><p class="member-folders-intro">Open <a class="text-link" href="/console/people">People &amp; access</a> to choose who can view or edit each folder.{% endif %}</p>
-    {% if inventory.is_none() %}<div class="people-notice"><svg class="icon" aria-hidden="true"><use href="#icon-info"/></svg><div><strong>Names are unavailable</strong><p>The console couldn't read the office directory, so this page shows group names. Try again in a moment.</p></div></div>{% endif %}
+    <p class="member-folders-intro">These folders are on the office file server at {{ connection.address }}. People sign in to them with their own account, as <code>{{ connection.domain }}\</code> followed by their username.</p>
+    {% if account_writes %}<p class="member-folders-intro">Open <a class="text-link" href="/console/people">People &amp; access</a> to choose who can view or edit each folder.</p>{% endif %}
+    {% match inventory %}
+    {% when None %}<div class="people-notice"><svg class="icon" aria-hidden="true"><use href="#icon-info"/></svg><div><strong>Names are unavailable</strong><p>The console couldn't read the office directory, so this page shows group names. Try again in a moment.</p></div></div>
+    {% when Some with (directory) %}{% if directory.limited %}<div class="people-notice"><svg class="icon" aria-hidden="true"><use href="#icon-info"/></svg><div><strong>Names are unavailable</strong><p>The directory returned a partial list, so this page shows group names.</p></div></div>{% endif %}
+    {% endmatch %}
     <ul class="member-folder-list" role="list">
       {% for folder in connection.folders(inventory.as_ref()) %}
       <li class="member-folder" aria-labelledby="folder-{{ loop.index }}">
@@ -157,7 +161,7 @@
         </div>
         <dl class="member-folder-access">
           {% if folder.share.guest_read %}
-          <div><dt>Can view</dt><dd>Anyone on the office network, without signing in.</dd></div>
+          <div><dt>Without signing in</dt><dd>Anyone on the office network can view.</dd></div>
           {% endif %}
           {% if let Some(group) = folder.share.write_group %}
           <div><dt>Can edit</dt><dd>{% match folder.editors %}{% when Some with (names) %}{% if names.is_empty() %}No one yet.{% else %}{{ names.join(", ") }}{% endif %}{% when None %}Members of {{ group }}{% endmatch %}</dd></div>
