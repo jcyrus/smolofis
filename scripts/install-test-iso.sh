@@ -1183,7 +1183,14 @@ curl -fsSk --max-time 5 --resolve smolofis.local:443:127.0.0.1 https://smolofis.
 location=$(curl -sS --max-time 5 -o /dev/null -w '%{redirect_url}' -H 'Host: smolofis.local' http://127.0.0.1/console)
 [[ "$location" == https://smolofis.local/console ]]
 # Apps keep their routes: an app's Host rule (as Coolify deploys them) beats
-# the console's catch-all, and the stack's own ports still answer.
+# the console's catch-all, and Gitea and Coolify still answer on their own
+# ports (they are not served through Traefik).
+app_probe_clean_up() {
+  rm -f /var/lib/smolofis/coolify/proxy/dynamic/console-lan-app-probe.yaml
+  pkill -u nobody -f 'http.server 8092' || true
+  rm -rf /run/console-lan-app
+}
+trap app_probe_clean_up EXIT
 install -d -m 0755 /run/console-lan-app
 echo app-probe > /run/console-lan-app/index.html
 setsid runuser -u nobody -- python3 -m http.server 8092 --bind 0.0.0.0 --directory /run/console-lan-app \
@@ -1207,18 +1214,19 @@ for _ in $(seq 1 30); do
   curl -fsSk --max-time 5 --resolve app.smolofis.test:443:127.0.0.1 https://app.smolofis.test/ | grep -qx app-probe && break
   sleep 1
 done
-curl -fsSk --max-time 5 --resolve app.smolofis.test:443:127.0.0.1 https://app.smolofis.test/ | grep -qx app-probe
-curl -fsSk --max-time 5 --resolve smolofis.local:443:127.0.0.1 https://smolofis.local/ | grep -qx console-lan-probe
+app_route=$(curl -fsSk --max-time 5 --resolve app.smolofis.test:443:127.0.0.1 https://app.smolofis.test/)
+console_route=$(curl -fsSk --max-time 5 --resolve smolofis.local:443:127.0.0.1 https://smolofis.local/)
+app_probe_clean_up
+trap - EXIT
+[[ "$app_route" == app-probe && "$console_route" == console-lan-probe ]]
 curl -fsS --max-time 10 http://127.0.0.1:3000/api/healthz >/dev/null
 [[ "$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/login)" =~ ^[23] ]]
-rm /var/lib/smolofis/coolify/proxy/dynamic/console-lan-app-probe.yaml
-pkill -u nobody -f 'http.server 8092' || true
-rm -rf /run/console-lan-app
 # Step 3c: the device web CA. Browsers must trust the route by name and by LAN
 # address, which they request without a server name.
 smolofis-admin web-ca init >/dev/null
 ca=/var/lib/smolofis/web-ca/ca.crt
-lan=$(python3 -I /usr/local/lib/smolofis/web_ca.py status | python3 -c 'import json, sys; print(json.load(sys.stdin)["lan_addresses"][0])')
+lan=$(python3 -I /usr/local/lib/smolofis/web_ca.py status | python3 -c 'import json, sys; print((json.load(sys.stdin).get("lan_addresses") or [""])[0])')
+[[ -n "$lan" ]] || { echo "the test VM needs a private LAN address for the web CA certificate" >&2; exit 1; }
 for _ in $(seq 1 30); do
   curl -fsS --max-time 5 --cacert "$ca" --resolve smolofis.local:443:127.0.0.1 https://smolofis.local/ | grep -qx console-lan-probe && break
   sleep 1
@@ -1254,7 +1262,7 @@ for _ in $(seq 1 30); do
 done
 exit 1
 EOF
-log "PASS  the LAN console route reaches the backend through Traefik only; port 8091 stays closed to the LAN; app Host rules, Gitea and Coolify are unaffected"
+log "PASS  the LAN console route reaches the backend through Traefik only; port 8091 stays closed to the LAN; an app Host rule still wins, and Gitea and Coolify answer on their own ports"
 if ! guest "$FINAL_PASSWORD" "systemctl is-enabled smolofis-runner-health.timer && systemctl is-active smolofis-runner-health.timer"; then
   die "runner health timer is not enabled and active after boot"
 fi

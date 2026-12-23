@@ -163,26 +163,26 @@ def lan_sign_in(password):
             cleanup.callback(change_pause, 'pause', 'coolify-proxy')
         # An administrator's shell, not this script's umask 077.
         cleanup.callback(os.umask, os.umask(0o022))
-        cleanup.callback(lan_clean_up)
+        # Each step is its own callback, so a failing one neither skips the
+        # rest nor hides the check's own failure (ExitStack chains it).
+        proxy = Path('/var/lib/smolofis/coolify/proxy')
+        cleanup.callback(lambda: [path.unlink(missing_ok=True) for path in [
+            *(proxy / 'certs').glob('smolofis-console.*'), proxy / 'dynamic' / 'smolofis-console-tls.yaml']])
+        cleanup.callback(Path('/etc/issue.d/50-smolofis-web-ca.issue').unlink, missing_ok=True)
+        for path in (WEB_CA, Path('/var/lib/smolofis/web-ca-public')):
+            cleanup.callback(shutil.rmtree, path, ignore_errors=True)
+        cleanup.callback(run, 'smolofis-admin', 'console-lan', 'disable')
         lan_steps(password)
-
-
-def lan_clean_up():
-    run('smolofis-admin', 'console-lan', 'disable')
-    for path in (WEB_CA, Path('/var/lib/smolofis/web-ca-public')):
-        shutil.rmtree(path, ignore_errors=True)
-    Path('/etc/issue.d/50-smolofis-web-ca.issue').unlink(missing_ok=True)
-    proxy = Path('/var/lib/smolofis/coolify/proxy')
-    for path in [*(proxy / 'certs').glob('smolofis-console.*'), proxy / 'dynamic' / 'smolofis-console-tls.yaml']:
-        path.unlink(missing_ok=True)
 
 
 def lan_steps(password):
     run('smolofis-admin', 'console-lan', 'enable')
     run('smolofis-admin', 'web-ca', 'init')
     context = ssl.create_default_context(cafile=str(WEB_CA / 'ca.crt'))
-    lan_address = json.loads(run('python3', '-I', '/usr/local/lib/smolofis/web_ca.py', 'status'))[
-        'lan_addresses'][0]
+    addresses = json.loads(run('python3', '-I', '/usr/local/lib/smolofis/web_ca.py', 'status')).get(
+        'lan_addresses') or []
+    assert addresses, 'the fixture VM needs a private LAN address for the web CA certificate'
+    lan_address = addresses[0]
 
     def lan(path, *, host=LAN_CONSOLE, origin=LAN_ORIGIN, fields=None, session=None):
         headers = {'Origin': origin}
@@ -207,7 +207,7 @@ def lan_steps(password):
         try:
             if lan('/auth/login')[0] == 200:
                 break
-        except OSError:
+        except (OSError, http.client.HTTPException):
             pass
         assert time.monotonic() < deadline, 'the console did not answer over LAN HTTPS'
         time.sleep(1)
@@ -1050,7 +1050,8 @@ def exercise(db, tls, passwords, uid):
             status, body, _ = request('/api/operations')
             assert status == 200 and json.loads(body)['operations'] == completed
             assert all(password.encode() not in body for password in passwords.values())
-            # Last: turning on the office-network console restarts the backend.
+            # Last: turning the office-network console on and off restarts the
+            # backend twice, so the session above is gone. Nothing may follow.
             lan_sign_in(passwords[OWNER])
             return completed, added
         finally:

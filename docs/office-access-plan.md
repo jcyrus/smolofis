@@ -281,7 +281,8 @@ remains available with two-factor authentication.
 - [x] The install test proves the route through Traefik, the redirect, and
       that port 8091 stays closed to a LAN client, with a stand-in listener.
       With the route installed, an app's own Host rule still wins over the
-      catch-all, and Gitea (`:3000`) and Coolify (`:8000`) still answer.
+      catch-all, and Gitea (`:3000`) and Coolify (`:8000`) still answer on
+      their own ports, which do not go through Traefik.
 - [x] The installed-image People check signs in to the real enrolled console
       over LAN HTTPS: `origins` lists the `ts.net` origin and
       `https://smolofis.local`, `console-lan` and the device web CA are on,
