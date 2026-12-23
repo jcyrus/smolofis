@@ -48,6 +48,8 @@ UNITS = ('smolofis-admin-worker.service', 'smolofis-console-preview.service')
 OFFICE_MARKER = Path('/etc/smolofis/office-permissions')
 DIRECTORY_WRITES_MARKER = Path('/etc/smolofis/directory-writes')
 OFFICE_GROUPS = Path('/etc/smolofis/office-groups.json')
+# `office-files render` writes how people connect next to the member's config.
+CONNECTION = Path('/etc/smolofis/office-files/connection.json')
 
 
 def run(*args, **kwargs):
@@ -856,6 +858,12 @@ def exercise(db, tls, passwords, uid):
             assert status == 200
             assert b'data-add-person-panel' in html and group['guid'].encode() in html
             assert target['guid'].encode() in html
+            # People tells the administrator the user name and folder addresses
+            # to hand over: a bare name is refused by the file service.
+            assert b'data-signin-domain="SMOLOFIS"' in html
+            assert b'<code>SMOLOFIS\\' + TARGET.encode() + b'</code>' in html
+            assert b'<code>\\\\192.0.2.17\\Office</code>' in html and b'<code>smb://192.0.2.17/Public</code>' in html
+            print('PASS: People shows the SMOLOFIS\\ user name and both folder addresses')
             for name in (ADMIN_GROUP, UNAPPROVED_GROUP):
                 protected = {'guid': guid(entry(db, name)), 'name': name}
                 # People offers only approved groups; protected GUIDs never reach the page.
@@ -965,7 +973,8 @@ def prepare(tls):
     policy = CONFIG / 'managed-groups.json'
     worker_env = CONFIG / 'ci-people-worker.env'
     runtime = Path('/run/systemd/system')
-    for path in (config, enrollment, reader, ca, policy, worker_env, JOURNAL, OFFICE_MARKER, DIRECTORY_WRITES_MARKER, OFFICE_GROUPS):
+    for path in (config, enrollment, reader, ca, policy, worker_env, JOURNAL, OFFICE_MARKER, DIRECTORY_WRITES_MARKER, OFFICE_GROUPS,
+                 CONNECTION):
         assert not os.path.lexists(path), path
     for unit in UNITS:
         assert not os.path.lexists(runtime / unit)
@@ -980,6 +989,7 @@ def prepare(tls):
     db.add_remove_group_members(ADMIN_GROUP, [OWNER], True)
     base = str(db.domain_dn())
     start_attempted = False
+    connection_folder_created = False
 
     try:
         shutil.copyfile(tls / 'ca.pem', ca)
@@ -1018,6 +1028,12 @@ def prepare(tls):
         OFFICE_GROUPS.write_text(json.dumps({'version': 1, 'reader': guid(entry(db, OFFICE_GROUP)),
                                              'writer': guid(entry(db, EDITORS))}))
         OFFICE_GROUPS.chmod(0o644)
+        connection_folder_created = not CONNECTION.parent.exists()
+        CONNECTION.parent.mkdir(mode=0o755, exist_ok=True)
+        CONNECTION.write_text(json.dumps({'version': 1, 'domain': 'SMOLOFIS', 'address': '192.0.2.17', 'shares': [
+            {'name': 'Office', 'read_group': OFFICE_GROUP, 'write_group': EDITORS, 'guest_read': False},
+            {'name': 'Public', 'read_group': None, 'write_group': 'Public Editors', 'guest_read': True}]}))
+        CONNECTION.chmod(0o644)
         # Account changes come from the shipped opt-in: the persistent marker
         # and the image's systemd generator.
         fd = os.open(DIRECTORY_WRITES_MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -1043,6 +1059,9 @@ def prepare(tls):
         OFFICE_MARKER.unlink(missing_ok=True)
         DIRECTORY_WRITES_MARKER.unlink(missing_ok=True)
         OFFICE_GROUPS.unlink(missing_ok=True)
+        CONNECTION.unlink(missing_ok=True)
+        if connection_folder_created and CONNECTION.parent.exists():
+            CONNECTION.parent.rmdir()
         systemctl('daemon-reload')
         # Keep the real reader and enrollment for the installed restore check.
         worker_env.unlink(missing_ok=True)

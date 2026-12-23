@@ -291,6 +291,14 @@ body[data-connection="lost"] .status-on-wallpaper { color: #655024; }
 .person-panel-part { display: grid; gap: 10px; align-content: start; margin: 0; padding: 0; border: 0; min-width: 0; }
 .person-panel-part > p { color: var(--muted); font-size: 13px; }
 .person-panel-part > .button { justify-self: start; }
+.person-connect { grid-column: 1 / -1; }
+.connect-list { display: grid; gap: 10px; margin: 0; }
+.connect-list > div { display: grid; grid-template-columns: minmax(88px, 140px) minmax(0, 1fr); gap: 4px 16px; align-items: baseline; }
+.connect-list dt { font-size: 13px; font-weight: 600; }
+.connect-list dd { display: grid; grid-template-columns: max-content minmax(0, max-content) max-content minmax(0, max-content); gap: 4px 10px; align-items: baseline; margin: 0; }
+.connect-list dd span { color: var(--muted); font-size: 12px; }
+.connect-list code { user-select: all; }
+.add-person-heading code, .person-connect code { padding: 1px 5px; border-radius: 5px; background: var(--surface-soft); font-size: 12px; overflow-wrap: anywhere; }
 .person-groups legend { padding: 0; margin-bottom: 4px; }
 .check-row { display: flex; align-items: center; gap: 10px; min-height: 36px; font-size: 14px; cursor: pointer; }
 .check-row input { width: 17px; height: 17px; margin: 0; accent-color: var(--green); }
@@ -331,6 +339,8 @@ body[data-connection="lost"] .status-on-wallpaper { color: #655024; }
   .access-folder::after { content: ":"; }
   .person-status, .person-history, .person-panel { margin-left: 0; }
   .person-panel { grid-template-columns: minmax(0, 1fr); padding: 18px; }
+  .connect-list > div, .connect-list dd { grid-template-columns: max-content minmax(0, 1fr); }
+  .connect-list > div { gap: 4px; grid-template-columns: minmax(0, 1fr); }
   .add-person form { grid-template-columns: minmax(0, 1fr); }
 }
 @container (max-width: 420px) {

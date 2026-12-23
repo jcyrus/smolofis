@@ -5,6 +5,9 @@ Commands (root):
   join           join the member to the directory (one time, persistent)
   run            run the member in the foreground (systemd ExecStart)
   status         report configuration, join and container state as JSON
+  grant-existing [--confirm]
+                 grant each share's groups and guest reads on files already in
+                 the shares, for access added after the migration
   migrate-plan   read the standalone file server and propose office-files.json
   migrate-prepare [--confirm]
                  create the planned directory groups, approve them for the
@@ -16,7 +19,7 @@ Commands (root):
   migrate-rollback [--confirm]
                  stop the member and restore the standalone server
 
-Without --confirm, migrate-* commands only report what they would do.
+Without --confirm, migrate-* and grant-existing only report what they would do.
 
 Inputs:
   /etc/smolofis/office-files.json     address, NetBIOS name, shares and groups
@@ -141,6 +144,18 @@ def office_config(raw):
     return {'address': str(address), 'netbios': name, 'networks': networks, 'shares': shares}
 
 
+def connection(office, plan):
+    """What the console tells people: the address, the user name domain and the shares."""
+    return {
+        'version': 1,
+        'domain': plan['short'],
+        'address': str(office['address']),
+        'shares': [{'name': share['name'], 'read_group': share['read_group'],
+                    'write_group': share['write_group'], 'guest_read': share['guest_read']}
+                   for share in office['shares']],
+    }
+
+
 def render_files(office, plan):
     short = plan['short']
     qualified = lambda group: f'"@{short}\\{group}"'
@@ -194,7 +209,10 @@ def render_files(office, plan):
         if share['guest_read']:
             # The guest account ("nobody") reads through its own ACL entry:
             # a migrated share's files may give "other" no access at all.
+            # Signed-in people are not the guest, so every directory account
+            # gets the same read access through Domain Users.
             acls.append(f'{share["mount"]}\t@guest\tr-x')
+            acls.append(f'{share["mount"]}\tDomain Users\tr-x')
         if share['encrypt']:
             lines.append('    smb encrypt = required')
         if share['hosts']:
@@ -207,6 +225,7 @@ def render_files(office, plan):
     return {
         'smb.conf': '\n'.join(lines) + '\n',
         'office-files-acl.tsv': '\n'.join(acls) + '\n',
+        'connection.json': json.dumps(connection(office, plan), indent=2) + '\n',
         'krb5.conf': krb5,
         'resolv.conf': f'search {plan["domain"]}\nnameserver {plan["address"]}\n',
         'hosts': f'127.0.0.1 localhost\n{plan["address"]} {plan["fqdn"]} {plan["host"]}\n',
@@ -709,6 +728,28 @@ def migrate_cutover(confirm, allow_empty):
     return plan
 
 
+def grant_existing(confirm):
+    office, plan = load(CONFIG)
+    report = {'confirmed': confirm, 'shares': [share['name'] for share in office['shares']],
+              'steps': ["grant each share's groups and guest reads on every file and folder "
+                        'already in it, from the serving member; other entries stay as they are']}
+    if not confirm:
+        report['next'] = 'run again with --confirm'
+        return report
+    running = docker('inspect', '-f', '{{.State.Running}}', CONTAINER, check=False)
+    require(running.stdout.strip() == 'true',
+            f'the office file service is not running; start it with systemctl start {UNIT}')
+    # The member applies the ACL list it was started with; it must be the current one.
+    loaded = docker('exec', CONTAINER, 'cat', '/etc/samba/office-files-acl.tsv').stdout
+    require(loaded == render_files(office, plan)['office-files-acl.tsv'],
+            f'the office file service runs an older configuration; restart it with systemctl restart {UNIT}')
+    result = subprocess.run(['docker', 'exec', CONTAINER, '/usr/local/sbin/office-files-entrypoint',
+                             'acl-existing-live'], capture_output=True, text=True, timeout=1800)
+    require(result.returncode == 0, f'granting access on existing files failed: {result.stderr.strip()[-300:]}')
+    report['state'] = 'completed'
+    return report
+
+
 def rollback_from(record, office):
     stop_member()
     if CONFIG.exists():
@@ -742,14 +783,17 @@ def migrate_rollback(confirm):
 
 def main(argv):
     parser = argparse.ArgumentParser(prog='smolofis-admin office-files')
-    parser.add_argument('command', choices=['render', 'join', 'run', 'status', 'migrate-plan',
+    parser.add_argument('command', choices=['render', 'join', 'run', 'status', 'grant-existing', 'migrate-plan',
                                             'migrate-prepare', 'migrate-cutover', 'migrate-rollback'])
-    parser.add_argument('--confirm', action='store_true', help='make the changes (migrate-* only)')
+    parser.add_argument('--confirm', action='store_true',
+                        help='make the changes (migrate-* and grant-existing only)')
     parser.add_argument('--allow-empty-groups', action='store_true',
                         help='cut over even if a share would have no editors (migrate-cutover only)')
     args = parser.parse_args(argv)
-    if (args.confirm or args.allow_empty_groups) and not args.command.startswith('migrate-'):
-        parser.error('--confirm and --allow-empty-groups apply only to migrate-* commands')
+    if args.confirm and not (args.command.startswith('migrate-') or args.command == 'grant-existing'):
+        parser.error('--confirm applies only to migrate-* and grant-existing')
+    if args.allow_empty_groups and args.command != 'migrate-cutover':
+        parser.error('--allow-empty-groups applies only to migrate-cutover')
     try:
         if args.command == 'render':
             office, plan = render()
@@ -762,6 +806,8 @@ def main(argv):
             return 1
         elif args.command == 'status':
             result = status()
+        elif args.command == 'grant-existing':
+            result = grant_existing(args.confirm)
         elif args.command == 'migrate-cutover':
             result = migrate_cutover(args.confirm, args.allow_empty_groups)
         elif args.command == 'migrate-rollback':

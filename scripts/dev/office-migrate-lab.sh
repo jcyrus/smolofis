@@ -21,6 +21,10 @@
 #   - a second cutover succeeds after a rollback
 #   - cutover takes the console out of standalone Office mode and records the
 #     Office viewer and editor groups for People; rollback puts it back
+#   - signed-in people who are not Public Editors read Public, old files and
+#     new, and cannot write it
+#   - office-files grant-existing gives existing files access that was added
+#     after the migration
 #
 # Usage:
 #   scripts/dev/office-migrate-lab.sh        # run every check, clean up
@@ -238,6 +242,9 @@ check_member() {
     expect_ok "${DC}" Public alice 'put /tmp/new.txt from-alice.txt'
     expect_ok "${DC}" Public guest 'get from-alice.txt /tmp/g2.txt'
     expect_denied "${DC}" Public guest 'put /tmp/probe.txt guest.txt'
+    # Signing in makes rita herself, not the guest: she reads Public as a directory account.
+    expect_ok "${DC}" Public rita 'get notice.txt /tmp/r5.txt; get from-alice.txt /tmp/r6.txt'
+    expect_denied "${DC}" Public rita 'put /tmp/probe.txt rita.txt'
 }
 
 result=$(office_files migrate-cutover --confirm 2>"${TMPDIR:-/tmp}/migrate-lab.log") \
@@ -272,6 +279,19 @@ office_files migrate-cutover --confirm >/dev/null 2>"${TMPDIR:-/tmp}/migrate-lab
 check_member
 check_console_member
 pass "a second cutover after a rollback serves the same access"
+
+# A share migrated before signed-in people got read access on guest-read
+# shares has files without the Domain Users entry, like the founder's Public.
+docker exec smolofis-office-files setfacl -x 'g:domain users' /shares/public/notice.txt
+expect_denied "${DC}" Public rita 'get notice.txt /tmp/r7.txt'
+dry=$(office_files grant-existing) || die "the grant-existing dry run failed"
+grep -q '"confirmed": false' <<<"${dry}" || die "the grant-existing dry run did not report a dry run: ${dry}"
+expect_denied "${DC}" Public rita 'get notice.txt /tmp/r7.txt'
+office_files grant-existing --confirm >/dev/null 2>"${TMPDIR:-/tmp}/migrate-lab.log" \
+    || { cat "${TMPDIR:-/tmp}/migrate-lab.log" >&2; die "grant-existing failed"; }
+expect_ok "${DC}" Public rita 'get notice.txt /tmp/r7.txt'
+check_member
+pass "grant-existing gives files already in a share the access added since the migration, while the member serves"
 
 log "all checks passed"
 [[ ${KEEP} -eq 1 ]] && log "lab kept running; remove it with: scripts/dev/office-migrate-lab.sh down"

@@ -84,6 +84,23 @@ class RenderTests(unittest.TestCase):
         private = render_files(office_config(config()), PLAN)
         self.assertNotIn('@guest', private['office-files-acl.tsv'])
 
+    def test_signed_in_people_read_guest_read_shares(self):
+        # A signed-in person is not the guest: without this entry, staff who
+        # are not Public Editors are refused on Public once they sign in.
+        guest = render_files(office_config(config(name='Public', read_group=None, guest_read=True,
+                                                  path='/var/lib/smolofis/standalone-smb/public')), PLAN)
+        self.assertIn('/shares/public\tDomain Users\tr-x', guest['office-files-acl.tsv'].splitlines())
+        private = render_files(office_config(config()), PLAN)
+        self.assertNotIn('Domain Users', private['office-files-acl.tsv'])
+
+    def test_connection_tells_the_console_how_people_connect(self):
+        import json
+        files = render_files(office_config(config()), PLAN)
+        self.assertEqual(json.loads(files['connection.json']), {
+            'version': 1, 'domain': 'SMOLOFIS', 'address': '192.168.1.17',
+            'shares': [{'name': 'Office', 'read_group': 'Office Viewers', 'write_group': 'Office Editors',
+                        'guest_read': False}]})
+
     def test_invalid_values_never_reach_smb_conf(self):
         for bad in ({'name': 'Off"ice'}, {'name': 'global'}, {'write_group': 'Editors\n[evil]'},
                     {'path': '/etc'}, {'path': '/var/lib/smolofis/../../etc'}, {'hosts': ['all']},
@@ -184,6 +201,49 @@ class MigrationApplyTests(unittest.TestCase):
         docker.assert_not_called()
         self.assertFalse(self.of.CUTOVER.exists())
         self.assertTrue(self.of.PENDING.exists())
+
+    def test_grant_existing_dry_run_changes_nothing(self):
+        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
+        with self.mock.patch.object(self.of.subprocess, 'run') as run:
+            report = self.of.grant_existing(confirm=False)
+        run.assert_not_called()
+        self.assertEqual(report['shares'], ['Office', 'Public'])
+        self.assertFalse(self.of.RENDERED.exists())
+
+    def test_grant_existing_requires_the_serving_member(self):
+        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
+        stopped = self.mock.Mock(returncode=0, stdout='false\n', stderr='')
+        with self.mock.patch.object(self.of.subprocess, 'run', return_value=stopped) as run, \
+                self.assertRaisesRegex(ValueError, 'not running'):
+            self.of.grant_existing(confirm=True)
+        self.assertEqual(run.call_count, 1)
+
+    def run_grant(self, loaded_acls):
+        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
+        replies = iter([self.mock.Mock(returncode=0, stdout='true\n', stderr=''),
+                        self.mock.Mock(returncode=0, stdout=loaded_acls, stderr=''),
+                        self.mock.Mock(returncode=0, stdout='', stderr='')])
+        with self.mock.patch.object(self.of.subprocess, 'run', side_effect=lambda *a, **k: next(replies)) as run:
+            return run, self.of.grant_existing(confirm=True)
+
+    def test_grant_existing_refuses_a_member_started_with_older_acls(self):
+        with self.assertRaisesRegex(ValueError, 'restart'):
+            self.run_grant('# path\tgroup\tpermissions\n/shares/public\t@guest\tr-x\n')
+
+    def test_grant_existing_runs_inside_the_serving_member(self):
+        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
+        office, plan = self.of.load(self.of.CONFIG)
+        run, report = self.run_grant(render_files(office, plan)['office-files-acl.tsv'])
+        self.assertEqual(report['state'], 'completed')
+        self.assertEqual(run.call_args.args[0],
+                         ['docker', 'exec', 'smolofis-office-files', '/usr/local/sbin/office-files-entrypoint',
+                          'acl-existing-live'])
+
+    def test_confirm_is_refused_where_it_means_nothing(self):
+        with self.mock.patch('sys.stderr'), self.assertRaises(SystemExit):
+            self.of.main(['render', '--confirm'])
+        with self.mock.patch('sys.stderr'), self.assertRaises(SystemExit):
+            self.of.main(['grant-existing', '--allow-empty-groups'])
 
     def test_cutover_requires_prepare(self):
         with self.assertRaisesRegex(ValueError, 'migrate-prepare'):

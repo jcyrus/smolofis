@@ -6,6 +6,8 @@
 #                           administrator password from stdin
 #   testjoin                verify the machine account against the directory
 #   serve                   run winbindd and smbd until either exits
+#   acl-existing-live       inside the serving container: grant the share
+#                           groups on existing files through its winbindd
 #
 # The rendered configuration is mounted at /etc/samba (read-only). Samba's
 # state, including the machine account secret, is mounted at /var/lib/samba
@@ -97,6 +99,13 @@ case "${1:-serve}" in
         apply_existing_acls
         kill -TERM "${winbind_pid}" 2>/dev/null || true
         wait "${winbind_pid}" 2>/dev/null || true
+        log "granted share groups and guest reads on existing files"
+        ;;
+    acl-existing-live)
+        # A second winbindd on the same state would disturb the serving one,
+        # so this runs in the serving container and uses its winbindd.
+        wbinfo -t >/dev/null 2>&1 || die "the serving member has no trusted directory connection"
+        apply_existing_acls
         log "granted share groups and guest reads on existing files"
         ;;
     serve)

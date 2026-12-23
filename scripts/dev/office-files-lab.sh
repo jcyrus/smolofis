@@ -188,11 +188,14 @@ check_access() {
     expect_denied "${DC}" Public guest 'put /tmp/probe.txt guest.txt'
     expect_ok "${DC}" Public alice 'put /tmp/alice.txt alice.txt'
     expect_ok "${DC}" Public guest 'get alice.txt /tmp/guest-alice.txt'
+    # Signed in, rita is herself rather than the guest, and reads Public as a directory account.
+    expect_ok "${DC}" Public rita 'get alice.txt /tmp/rita-public.txt'
+    expect_denied "${DC}" Public rita 'put /tmp/probe.txt rita.txt'
 }
 check_access
 pass "Office: alice writes, rita reads only (including alice's new file), oscar is denied"
 pass "Office: a client outside the share's host list is refused"
-pass "Public: guests read (including alice's new file) but cannot write, alice writes"
+pass "Public: guests read (including alice's new file) but cannot write, rita reads only, alice writes"
 
 if docker exec "${DC}" smbclient "//${MEMBER_IP}/Office" -U "${SHORT}\\alice%${USER_PASS}" \
         --option='client max protocol=SMB2_10' -c ls >/dev/null 2>&1; then

@@ -15,6 +15,7 @@ mod config;
 mod console;
 mod directory;
 mod enrollment;
+mod file_service;
 mod handlers;
 mod management;
 mod offboarding;
