@@ -21,6 +21,10 @@
 #   - a second cutover succeeds after a rollback
 #   - cutover takes the console out of standalone Office mode and records the
 #     Office viewer and editor groups for People; rollback puts it back
+#   - signed-in people who are not Public Editors read Public, old files and
+#     new, and cannot write it
+#   - office-files grant-signed-in-read gives Domain Users read on existing
+#     Public files that lack it, and leaves other entries and the mask alone
 #
 # Usage:
 #   scripts/dev/office-migrate-lab.sh        # run every check, clean up
@@ -238,6 +242,9 @@ check_member() {
     expect_ok "${DC}" Public alice 'put /tmp/new.txt from-alice.txt'
     expect_ok "${DC}" Public guest 'get from-alice.txt /tmp/g2.txt'
     expect_denied "${DC}" Public guest 'put /tmp/probe.txt guest.txt'
+    # Signing in makes rita herself, not the guest: she reads Public as a directory account.
+    expect_ok "${DC}" Public rita 'get notice.txt /tmp/r5.txt; get from-alice.txt /tmp/r6.txt'
+    expect_denied "${DC}" Public rita 'put /tmp/probe.txt rita.txt'
 }
 
 result=$(office_files migrate-cutover --confirm 2>"${TMPDIR:-/tmp}/migrate-lab.log") \
@@ -272,6 +279,32 @@ office_files migrate-cutover --confirm >/dev/null 2>"${TMPDIR:-/tmp}/migrate-lab
 check_member
 check_console_member
 pass "a second cutover after a rollback serves the same access"
+
+# A share migrated before signed-in people got read access on guest-read
+# shares has files without the Domain Users entry, like the founder's Public.
+# The administrator also took Public Editors off this file; the grant must
+# not put it back or widen the mask.
+member() { docker exec smolofis-office-files "$@"; }
+gid_of() { member getent group "$1" | cut -d: -f3; }
+users_gid=$(gid_of 'Domain Users')
+editors_gid=$(gid_of 'Public Editors')
+[[ -n "${users_gid}" && -n "${editors_gid}" ]] || die "the member cannot resolve Domain Users or Public Editors"
+member setfacl -x "g:${users_gid},g:${editors_gid}" /shares/public/notice.txt
+mask_before=$(member getfacl -cpn /shares/public/notice.txt | grep '^mask::')
+expect_denied "${DC}" Public rita 'get notice.txt /tmp/r7.txt'
+dry=$(office_files grant-signed-in-read) || die "the grant-signed-in-read dry run failed"
+grep -q '"confirmed": false' <<<"${dry}" || die "the dry run did not report a dry run: ${dry}"
+expect_denied "${DC}" Public rita 'get notice.txt /tmp/r7.txt'
+office_files grant-signed-in-read --confirm >/dev/null 2>"${TMPDIR:-/tmp}/migrate-lab.log" \
+    || { cat "${TMPDIR:-/tmp}/migrate-lab.log" >&2; die "grant-signed-in-read failed"; }
+expect_ok "${DC}" Public rita 'get notice.txt /tmp/r7.txt'
+acl=$(member getfacl -cpn /shares/public/notice.txt)
+grep -Eq "^group:${users_gid}:r-[-x]$" <<<"${acl}" || die "the grant did not give Domain Users read: ${acl}"
+if grep -q "^group:${editors_gid}:" <<<"${acl}"; then die "the grant put back an entry the administrator removed: ${acl}"; fi
+[[ "$(grep '^mask::' <<<"${acl}")" == "${mask_before}" ]] || die "the grant changed the mask: ${acl}"
+member setfacl -m "g:${editors_gid}:rw-" /shares/public/notice.txt
+check_member
+pass "grant-signed-in-read gives Domain Users read on existing Public files only where missing, while the member serves"
 
 log "all checks passed"
 [[ ${KEEP} -eq 1 ]] && log "lab kept running; remove it with: scripts/dev/office-migrate-lab.sh down"

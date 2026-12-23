@@ -100,6 +100,10 @@
       if (history) history.hidden = !failed;
     };
 
+    // The user name a person types for shared folders, when the file service is set up.
+    const domain = page.dataset.signinDomain;
+    const signIn = (name) => domain ? ` They sign in to shared folders as ${domain}\\${name}.` : "";
+
     // Add person.
     const panel = page.querySelector("[data-add-person-panel]");
     const openers = document.querySelectorAll("[data-add-person-open]");
@@ -149,7 +153,7 @@
           switch (outcome) {
             case "account_created":
               password.value = "";
-              reloadWith(`${name} was added. Choose what they can open below.`);
+              reloadWith(`${name} was added.${signIn(name)} Choose what they can open below.`);
               return;
             case "account_already_exists":
               report(panel, `Someone called ${name} already exists. Pick another username.`, { failed: true });
@@ -249,7 +253,7 @@
           const outcome = await send(reset.action, { ...account, password: password.value });
           if (outcome === "password_reset") {
             reset.reset();
-            report(person, `New password set. Give it to ${account.username} in person.`);
+            report(person, `New password set. Give it to ${account.username} in person.${signIn(account.username)}`);
           } else if (outcome === "account_rejected" || outcome === "invalid") {
             report(person, "The directory turned this password down. Use at least 8 characters, with three of: capitals, small letters, numbers and symbols.", { failed: true });
           } else if (outcome === "expired") {

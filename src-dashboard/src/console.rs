@@ -75,6 +75,8 @@ struct ConsoleTemplate {
     share_writes: bool,
     share_controls: bool,
     inventory: Option<crate::directory::Inventory>,
+    /// How people sign in to the office file service, for People.
+    connection: Option<crate::file_service::Connection>,
     shares: crate::shares::Inventory,
     operation_csrf: String,
     runner_restart: bool,
@@ -218,6 +220,9 @@ async fn page(
         account_writes,
         share_writes,
         share_controls,
+        connection: inventory
+            .as_ref()
+            .and_then(|_| crate::file_service::connection()),
         inventory,
         shares,
         runner_restart: page == "services"
@@ -373,6 +378,74 @@ async fn shares_js() -> impl IntoResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn people_page(connection: Option<crate::file_service::Connection>) -> String {
+        let account = crate::directory::Account {
+            name: "hongtien".into(),
+            enabled: true,
+            staff: true,
+            managed_guid: Some("0123456789abcdef0123456789abcdef".into()),
+            memberships: vec!["Office Editors".into()],
+        };
+        ConsoleTemplate {
+            signed_in: true,
+            backup: None,
+            directory_enabled: true,
+            account_writes: true,
+            share_writes: false,
+            share_controls: false,
+            inventory: Some(crate::directory::Inventory {
+                accounts: vec![account],
+                groups: vec!["Office Editors".into()],
+                managed_groups: Vec::new(),
+                limited: false,
+            }),
+            connection,
+            shares: crate::shares::Inventory::Disconnected,
+            operation_csrf: "00".into(),
+            runner_restart: false,
+            smb_restart: false,
+            app_restarts: false,
+            page: "people",
+            title: "People",
+            description: "Who can sign in.",
+            hostname: "smolofis".into(),
+            phase: "ready",
+            phase_title: "",
+            phase_detail: "",
+            phase_label: "",
+            online: 0,
+            total: 0,
+            cpu: String::new(),
+            cpu_pct: 0,
+            memory: String::new(),
+            mem_pct: 0,
+            disk: String::new(),
+            disk_pct: 0,
+            uptime: String::new(),
+            image_version: String::new(),
+            boot_mode: String::new(),
+            tailscale_ip: String::new(),
+            services: Vec::new(),
+        }
+        .render()
+        .unwrap()
+    }
+
+    #[test]
+    fn people_shows_the_sign_in_user_name_and_folder_addresses() {
+        let connection = crate::file_service::tests::sample();
+        let html = people_page(Some(connection));
+        assert!(html.contains(r#"data-signin-domain="SMOLOFIS""#));
+        assert!(html.contains(r"<code>SMOLOFIS\hongtien</code>"));
+        assert!(html.contains(r"<code>\\192.168.1.17\Office</code>"));
+        assert!(html.contains("<code>smb://192.168.1.17/Public</code>"));
+        assert!(html.contains("How hongtien connects"));
+        // Without the file service's connection details nothing is guessed.
+        let html = people_page(None);
+        assert!(!html.contains("data-signin-domain") && !html.contains("connects</h3>"));
+        assert!(html.contains("They sign in to shared folders with this username and password."));
+    }
 
     #[test]
     fn service_links_replace_ports_and_handle_ipv6() {

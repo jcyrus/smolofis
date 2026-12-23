@@ -87,12 +87,15 @@ check_access() {
     expect_denied "${DC}" Public guest 'put /tmp/probe.txt guest.txt'
     expect_ok "${DC}" Public alice 'put /tmp/alice.txt alice.txt'
     expect_ok "${DC}" Public guest 'get alice.txt /tmp/guest-alice.txt'
+    # Signed in, rita is herself rather than the guest, and reads Public as a directory account.
+    expect_ok "${DC}" Public rita 'get alice.txt /tmp/rita-public.txt'
+    expect_denied "${DC}" Public rita 'put /tmp/probe.txt rita.txt'
     if docker exec "${DC}" smbclient "//$(member_address)/Office" -U "${SHORT}\\alice%${USER_PASS}" \
             --option='client max protocol=SMB2_10' -c ls >/dev/null 2>&1; then
         fail "Office accepted an SMB 2.1 client, which cannot encrypt"
     fi
     pass "Office: editors write, viewers read only, outsiders and other hosts are refused, encryption is required"
-    pass "Public: guests read (including an editor's new file) but cannot write, editors write"
+    pass "Public: guests read (including an editor's new file) but cannot write, signed-in viewers read only, editors write"
 }
 
 check_status() {

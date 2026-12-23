@@ -78,19 +78,23 @@ Not yet proven:
 | `allowed_networks` | Networks that may connect at all. Omit to allow any network. |
 | `shares[].path` | A folder under `/var/lib/smolofis`. |
 | `read_group`, `write_group` | Directory groups. Members of either can read; only `write_group` can write. |
-| `guest_read` | Anyone may read without signing in. |
+| `guest_read` | Anyone may read without signing in, and every directory account (`Domain Users`) may read after signing in. |
 | `encrypt` | Require SMB encryption (default `true`). Clients older than SMB 3 are refused. |
 | `hosts` | Only these client addresses may use the share. |
 
 The directory domain, host and address come from
 `/etc/smolofis/directory-plan.json`. `render` writes `smb.conf`, the share
-ACL list, resolver, Kerberos and hosts files to `/etc/smolofis/office-files/`.
+ACL list, resolver, Kerberos and hosts files to `/etc/smolofis/office-files/`,
+and `connection.json`: the address, the domain for user names and the shares,
+which the console's People page shows. The service renders on every start.
 Samba's state, including the machine account secret, is kept in
 `/var/lib/smolofis/office-files/` on the data partition.
 
 On start, the service grants each share's groups access on the share folder,
 with inherited defaults for new files and folders. It does not change existing
-files; the migration does that once.
+files; the migration does that once. Shares migrated before guest-read
+shares granted `Domain Users` read need `office-files grant-signed-in-read`
+once, after the service restarts with the new configuration.
 
 ## Commands
 
@@ -100,7 +104,19 @@ sudo smolofis-admin office-files render      # validate office-files.json and wr
 sudo smolofis-admin office-files join        # join the directory once, with the directory administrator secret
 sudo smolofis-admin office-files status      # configuration, image, join, container and trust state as JSON
 sudo systemctl start smolofis-office-files.service
+sudo smolofis-admin office-files grant-signed-in-read            # dry run: checks the service, lists the shares
+sudo smolofis-admin office-files grant-signed-in-read --confirm  # give Domain Users read on existing files
 ```
+
+`grant-signed-in-read` gives `Domain Users` read on every file and folder in
+guest-read shares that has no entry for that group. It does not touch other
+entries or the ACL mask, so access an administrator narrowed stays narrowed,
+and it skips symbolic links. It runs inside the serving container and uses its
+directory connection; a second winbindd on the same state would disturb the
+serving one. Both the dry run and `--confirm` refuse when the service is
+stopped or was started with an older ACL list than `office-files.json`
+renders (restart it first). Only one grant runs at a time; after a timeout it
+may still be running, and running it again later skips files already done.
 
 The image enables `smolofis-office-files.service`, but it starts only when
 `/etc/smolofis/office-files.json` and the join secret under
@@ -194,6 +210,17 @@ Clients reconnect after cutover and after rollback. A Mac user who signs in but
 is not in a share's groups sees "Operation timed out"
 ([native macOS check](#native-macos-check)).
 
+## Signing in
+
+People sign in as `<SHORT DOMAIN>\<username>`, for example `SMOLOFIS\hongtien`,
+or as `hongtien@office.smolofis.internal`. A bare `hongtien` is refused: macOS
+then sends the domain `.`, which a Samba domain member resolves to its own
+local accounts (`source3/auth/auth_sam.c`), and the directory accepts only its
+own domain name, its realm or a blank domain. NTLMv2 binds the domain the
+client sent into the password proof, so neither the member nor the directory
+can substitute the right one. People shows each person's user name and the
+Windows and macOS addresses of every share.
+
 ## Local lab
 
 ```bash
@@ -224,7 +251,10 @@ Then it runs `office_files.py migrate-*` unchanged and checks each step: the
 standalone server serves through prepare, cutover refuses empty groups,
 viewers read the old files only through the new group grants, the old login
 is refused after cutover and works again after rollback, and modes and ACLs
-match the pre-cutover snapshot. The lab removes production-named containers
+match the pre-cutover snapshot. A signed-in viewer reads Public but cannot
+write it, and `office-files grant-signed-in-read` restores read access on a
+file that lacks the `Domain Users` entry while the member serves, without
+putting back an entry the administrator removed or changing the mask. The lab removes production-named containers
 only when they are on its own network.
 
 ### Native macOS check

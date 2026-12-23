@@ -84,6 +84,23 @@ class RenderTests(unittest.TestCase):
         private = render_files(office_config(config()), PLAN)
         self.assertNotIn('@guest', private['office-files-acl.tsv'])
 
+    def test_signed_in_people_read_guest_read_shares(self):
+        # A signed-in person is not the guest: without this entry, staff who
+        # are not Public Editors are refused on Public once they sign in.
+        guest = render_files(office_config(config(name='Public', read_group=None, guest_read=True,
+                                                  path='/var/lib/smolofis/standalone-smb/public')), PLAN)
+        self.assertIn('/shares/public\tDomain Users\tr-x', guest['office-files-acl.tsv'].splitlines())
+        private = render_files(office_config(config()), PLAN)
+        self.assertNotIn('Domain Users', private['office-files-acl.tsv'])
+
+    def test_connection_tells_the_console_how_people_connect(self):
+        import json
+        files = render_files(office_config(config()), PLAN)
+        self.assertEqual(json.loads(files['connection.json']), {
+            'version': 1, 'domain': 'SMOLOFIS', 'address': '192.168.1.17',
+            'shares': [{'name': 'Office', 'read_group': 'Office Viewers', 'write_group': 'Office Editors',
+                        'guest_read': False}]})
+
     def test_invalid_values_never_reach_smb_conf(self):
         for bad in ({'name': 'Off"ice'}, {'name': 'global'}, {'write_group': 'Editors\n[evil]'},
                     {'path': '/etc'}, {'path': '/var/lib/smolofis/../../etc'}, {'hosts': ['all']},
@@ -184,6 +201,81 @@ class MigrationApplyTests(unittest.TestCase):
         docker.assert_not_called()
         self.assertFalse(self.of.CUTOVER.exists())
         self.assertTrue(self.of.PENDING.exists())
+
+    def replies(self, *outputs):
+        replies = iter([self.mock.Mock(returncode=0, stdout=out, stderr='') for out in outputs])
+        return self.mock.patch.object(self.of.subprocess, 'run', side_effect=lambda *a, **k: next(replies))
+
+    def current_acls(self):
+        office, plan = self.of.load(self.of.CONFIG)
+        return render_files(office, plan)['office-files-acl.tsv']
+
+    def test_grant_dry_run_checks_the_member_and_changes_nothing(self):
+        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
+        with self.replies('true\n', self.current_acls()) as run:
+            report = self.of.grant_signed_in_read(confirm=False)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(report['shares'], ['Public'])
+        self.assertFalse(report['confirmed'])
+
+    def test_grant_requires_the_serving_member(self):
+        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
+        for confirm in (False, True):
+            with self.replies('false\n') as run, self.assertRaisesRegex(ValueError, 'not running'):
+                self.of.grant_signed_in_read(confirm=confirm)
+            self.assertEqual(run.call_count, 1)
+
+    def test_grant_refuses_a_member_started_with_older_acls(self):
+        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
+        older = '# path\tgroup\tpermissions\n/shares/public\t@guest\tr-x\n'
+        for confirm in (False, True):
+            with self.replies('true\n', older), self.assertRaisesRegex(ValueError, 'restart'):
+                self.of.grant_signed_in_read(confirm=confirm)
+
+    def test_grant_needs_a_guest_read_share(self):
+        self.proposal['shares'] = [share for share in self.proposal['shares'] if not share['guest_read']]
+        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
+        with self.replies() as run, self.assertRaisesRegex(ValueError, 'nothing to grant'):
+            self.of.grant_signed_in_read(confirm=True)
+        run.assert_not_called()
+
+    def test_grant_runs_inside_the_serving_member(self):
+        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
+        with self.replies('true\n', self.current_acls(), '') as run:
+            report = self.of.grant_signed_in_read(confirm=True)
+        self.assertEqual(report['state'], 'completed')
+        self.assertEqual(run.call_args.args[0],
+                         ['docker', 'exec', 'smolofis-office-files', '/usr/local/sbin/office-files-entrypoint',
+                          'grant-signed-in-read'])
+
+    def test_grant_timeout_says_it_may_still_be_running(self):
+        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
+        outputs = iter(['true\n', self.current_acls()])
+
+        def run(args, **kwargs):
+            if args[:2] == ['docker', 'exec'] and args[-1] == 'grant-signed-in-read':
+                raise self.of.subprocess.TimeoutExpired(args, 1800)
+            return self.mock.Mock(returncode=0, stdout=next(outputs), stderr='')
+        with self.mock.patch.object(self.of.subprocess, 'run', side_effect=run), \
+                self.assertRaisesRegex(ValueError, 'may still be running'):
+            self.of.grant_signed_in_read(confirm=True)
+
+    def test_render_leaves_the_folder_readable_under_a_strict_umask(self):
+        import os
+        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
+        previous = os.umask(0o077)
+        try:
+            self.of.render(self.of.CONFIG)
+        finally:
+            os.umask(previous)
+        self.assertEqual(self.of.RENDERED.stat().st_mode & 0o777, 0o755)
+        self.assertEqual((self.of.RENDERED / 'connection.json').stat().st_mode & 0o777, 0o644)
+
+    def test_confirm_is_refused_where_it_means_nothing(self):
+        with self.mock.patch('sys.stderr'), self.assertRaises(SystemExit):
+            self.of.main(['render', '--confirm'])
+        with self.mock.patch('sys.stderr'), self.assertRaises(SystemExit):
+            self.of.main(['grant-signed-in-read', '--allow-empty-groups'])
 
     def test_cutover_requires_prepare(self):
         with self.assertRaisesRegex(ValueError, 'migrate-prepare'):

@@ -16,7 +16,7 @@
 #   sudo smolofis-admin web-ca init|issue|renew|status      # the device web CA for LAN HTTPS
 #   sudo smolofis-admin console-audit-init|console-audit-archive
 #   sudo smolofis-admin directory-prepare|directory-status
-#   sudo smolofis-admin office-files status|render|join
+#   sudo smolofis-admin office-files status|render|join|grant-signed-in-read [--confirm]
 #   sudo smolofis-admin office-migrate plan|prepare|cutover|rollback [--confirm] [--allow-empty-groups]
 
 set -euo pipefail
@@ -228,12 +228,14 @@ case "${1:-}" in
         exec /usr/bin/python3 -I /usr/local/lib/smolofis/directory-bootstrap.py "${1#directory-}"
         ;;
     office-files)
-        [[ $# -eq 2 ]] || die "usage: smolofis-admin office-files {status|render|join}"
-        case "$2" in
-            status|render|join) ;;
-            *) die "usage: smolofis-admin office-files {status|render|join}" ;;
+        # grant-signed-in-read is a dry run unless --confirm is given.
+        usage="usage: smolofis-admin office-files {status|render|join|grant-signed-in-read [--confirm]}"
+        case "$#:${2:-}:${3:-}" in
+            2:status:|2:render:|2:join:|2:grant-signed-in-read:|3:grant-signed-in-read:--confirm) ;;
+            *) die "${usage}" ;;
         esac
-        exec /usr/bin/python3 -I /usr/local/lib/smolofis/office_files.py "$2"
+        shift
+        exec /usr/bin/python3 -I /usr/local/lib/smolofis/office_files.py "$@"
         ;;
     office-migrate)
         # Every step except plan is a dry run unless --confirm is given.
@@ -371,7 +373,7 @@ case "${1:-}" in
         echo "       smolofis-admin console-job-offboarding-run <operation-id> <smb|gitea> [retry-id]" >&2
         echo "       smolofis-admin console-job-offboarding-sign-out <operation-id> --confirm-office-sign-out [retry-id]" >&2
         echo "       smolofis-admin shared-folders-member {inventory|create|set-access|unshare|backup|backups|restore}" >&2
-        echo "       smolofis-admin office-files {status|render|join}|office-migrate {plan|prepare|cutover|rollback} [--confirm]" >&2
+        echo "       smolofis-admin office-files {status|render|join|grant-signed-in-read [--confirm]}|office-migrate {plan|prepare|cutover|rollback} [--confirm]" >&2
         exit 2
         ;;
 esac

@@ -267,7 +267,7 @@
   {% let people = directory.people() %}
   {% let other_groups = directory.other_groups() %}
   {% let system = directory.system_accounts() %}
-  <div class="people-page" data-people data-csrf="{{ operation_csrf }}">
+  <div class="people-page" data-people data-csrf="{{ operation_csrf }}"{% if let Some(connection) = connection %} data-signin-domain="{{ connection.domain }}"{% endif %}>
     <p class="people-flash" data-people-flash role="status" hidden></p>
     {% if !account_writes %}
     <div class="people-notice"><svg class="icon" aria-hidden="true"><use href="#icon-info"/></svg><div><strong>Account changes are turned off on this server</strong><p>You can see who has access. To add people or change access here, create the marker on the server with <code>sudo install -o root -g root -m 0600 /dev/null /etc/smolofis/directory-writes</code>, then run <code>sudo systemctl daemon-reload</code> and restart the admin worker and console.</p></div></div>
@@ -277,7 +277,7 @@
 
     {% if account_writes %}
     <section class="add-person" id="add-person" data-add-person-panel aria-labelledby="add-person-heading" hidden>
-      <div class="add-person-heading"><h2 id="add-person-heading">Add a person</h2><p>They sign in to shared folders with this username and password.</p></div>
+      <div class="add-person-heading"><h2 id="add-person-heading">Add a person</h2><p>{% if let Some(connection) = connection %}To open shared folders they type <code>{{ connection.domain }}\</code> before their username, for example <code>{{ connection.user_name("hongtien") }}</code>, and this password.{% else %}They sign in to shared folders with this username and password.{% endif %}</p></div>
       <form data-create-account method="post" action="/api/operations/account-create" novalidate>
         <div class="person-field">
           <label for="new-account-name">Username</label>
@@ -349,6 +349,18 @@
           <a class="text-link person-history" data-history href="/console/services#operation-heading" hidden>View activity history</a>
           {% if account_writes %}{% if let Some(guid) = account.managed_guid %}
           <div class="person-panel" id="manage-{{ guid }}" data-person-panel hidden>
+            {% if let Some(connection) = connection %}
+            <section class="person-panel-part person-connect" aria-labelledby="connect-{{ guid }}">
+              <h3 id="connect-{{ guid }}">How {{ account.name }} connects</h3>
+              <p>On Windows they type the address in File Explorer's address bar; on a Mac, in Finder → Go → Connect to Server. When asked to sign in, they use this user name and their password.</p>
+              <dl class="connect-list">
+                <div><dt>User name</dt><dd><code>{{ connection.user_name(account.name) }}</code></dd></div>
+                {% for share in connection.shares.iter() %}
+                <div><dt>{{ share.name }}</dt><dd><span>Windows</span><code>{{ connection.windows_address(share) }}</code><span>Mac</span><code>{{ connection.mac_address(share) }}</code></dd></div>
+                {% endfor %}
+              </dl>
+            </section>
+            {% endif %}
             <form class="person-panel-part" data-person-reset method="post" action="/api/operations/account-reset" novalidate>
               <h3>Reset password</h3>
               <p>Use this when {{ account.name }} forgets their password. Their old password stops working.</p>
