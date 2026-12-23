@@ -170,9 +170,17 @@ Native details/summary rows disclose impact, latest check, response time, and co
 
 ### Inputs and appearance
 
-The existing text field is a read-only diagnostics copy fallback, with a line border, page background, 8px corners, and 145px minimum height. Appearance is a three-option native radio group rendered as outlined tiles; checked tiles use green border and soft green fill. There is no general editable account or share form in this preview.
+The diagnostics copy fallback is a read-only field with a line border, page background, 8px corners, and 145px minimum height. Appearance is a three-option native radio group rendered as outlined tiles; checked tiles use green border and soft green fill. Editable fields (People) put a 13px/600 label above a 44px input with a line border and 8px corners, and helper or error text below; password fields carry Show and Generate buttons.
 
 All focusable controls retain a 3px focus outline with 4px offset (appearance inputs use 3px offset). Preserve the skip link, labels, native disclosure semantics, polite action feedback, and labeled meters. These are implemented affordances, not a claim of a complete accessibility audit.
+
+### People list and access controls
+
+People is one person list, not a stack of forms. Each row is a 38px circular monogram (green on soft green; muted when disabled), name and state, one access control per shared folder whose access follows directory groups, and a secondary **Manage** button. Column labels sit above the list once; at a container width under 780px rows stack, controls move under the name with a visible folder label, and the column labels hide.
+
+Folder access with a viewer group is a native radio group rendered as a segmented control (soft-surface track, 10px; checked segment on surface with a line ring, 7px; **Edit** checked reads green). A folder with only an editor group uses a native checkbox switch (38x22 track, green when on). Changes apply on selection, disable the control while saving, and report in a per-row polite status; a failed change snaps back to what the directory confirms.
+
+The primary page action (**Add person**) sits in the page header and opens an inline panel above the list, never a modal. **Manage** expands an inline panel on the page background beneath its row: reset password and groups side by side, and a full-width disable section with a confirmation checkbox and the red danger button. Built-in directory accounts and groups live in one collapsed native disclosure at the end of the page.
 
 ## Do's and Don'ts
 
@@ -184,4 +192,6 @@ All focusable controls retain a 3px focus outline with 4px offset (appearance in
 ### Don't:
 - Don't apply this palette to the legacy panel without a separate approved redesign.
 - Don't present unconnected People or Shared folders as empty working administration.
+- Don't make people pick a person from a dropdown to act on them; put the action on that person's row.
+- Don't show directory group names where the admin's question is "what can this person open"; show the access level.
 - Don't replace full-page tools with movable windows.

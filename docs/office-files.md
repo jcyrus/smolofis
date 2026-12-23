@@ -169,8 +169,8 @@ share names from the same address and folders.
    Once the member serves, cutover hands the console over. It removes the
    `/etc/smolofis/office-permissions` marker, so Shared Folders stops editing
    the stopped standalone server. It writes `/etc/smolofis/office-groups.json`
-   with the Office share's viewer and editor group GUIDs, so People shows
-   **Enable viewing** and **Allow editing** for each person. Then it reloads
+   with the Office share's viewer and editor group GUIDs, so People shows an
+   **Office: No access / View / Edit** choice for each person. Then it reloads
    systemd and restarts the admin worker and the private console (and starts
    the HTTPS console again if it was running). If this step fails, file
    access stays on the member and the result's `console_warning` says what to

@@ -16,93 +16,303 @@
     });
   };
   const feedback = (message) => text("#action-feedback", message);
-  for (const section of document.querySelectorAll("[data-account-change]")) {
-    const create = section.querySelector("form");
-    const existing = create.elements.target !== undefined;
-    const { membership, group } = create.elements;
-    const disable = !membership && create.elements.password === undefined;
-    const submit = create.querySelector("button[type='submit']");
-    const status = section.querySelector("[data-create-status]");
-    const history = section.querySelector("[data-create-history]");
-    submit.disabled = false;
-    if (disable) create.elements.target.addEventListener("change", () => {
-      create.elements.confirm.checked = false;
-    });
-    create.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      if (submit.disabled) return;
-      const { username, target, password } = create.elements;
-      const account = existing
-        ? { username: (target.selectedOptions?.[0] ?? target).dataset.name, guid: target.value }
-        : { username: username.value };
-      let endpoint = create.action;
-      if (membership) {
-        if (!["add", "remove"].includes(membership.value)) return;
-        account.group = { guid: group.value, name: (group.selectedOptions?.[0] ?? group).dataset.name };
-        endpoint = membership.value === "add" ? "/api/operations/group-add" : "/api/operations/group-remove";
+  const people = document.querySelector("[data-people]");
+  if (people) setUpPeople(people);
+
+  function setUpPeople(page) {
+    const csrf = page.dataset.csrf;
+    const flashKey = "smolofis.people.flash";
+    const flash = page.querySelector("[data-people-flash]");
+    try {
+      const message = sessionStorage.getItem(flashKey);
+      sessionStorage.removeItem(flashKey);
+      if (message && flash) {
+        flash.textContent = message;
+        flash.hidden = false;
       }
-      if (password) account.password = password.value;
-      const body = JSON.stringify({ csrf: create.dataset.csrf, account });
-      if (password) password.value = "";
-      submit.disabled = true;
-      history.hidden = true;
-      status.textContent = membership ? "Updating membership…" : disable ? "Disabling account…" : existing ? "Resetting password…" : "Creating account…";
-      try {
-        const response = await fetch(endpoint, { method: "POST", cache: "no-store", redirect: "error",
-          headers: { "Content-Type": "application/json" }, body, signal: AbortSignal.timeout(20000) });
-        if (response.status === 400 || response.status === 413) {
-          status.textContent = membership ? "Choose a valid account, group, and change." : disable ? "Choose a valid office account." : "Choose a valid account and use a password of up to 128 bytes.";
+    } catch { /* The page still works without a carried-over message. */ }
+    const reloadWith = (message) => {
+      try { sessionStorage.setItem(flashKey, message); } catch { /* Reload still shows the result in the list. */ }
+      window.location.reload();
+    };
+
+    // One request to the operation API. Resolves to an outcome string, or to
+    // "invalid" / "expired"; throws when the result cannot be confirmed.
+    const send = async (endpoint, account) => {
+      const response = await fetch(endpoint, { method: "POST", cache: "no-store", redirect: "error",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ csrf, account }), signal: AbortSignal.timeout(20000) });
+      if (response.status === 400 || response.status === 413) return "invalid";
+      if (response.status === 401 || response.status === 403) return "expired";
+      if (!response.ok) throw new Error("Unconfirmed response");
+      const { outcome } = await response.json();
+      if (typeof outcome !== "string") throw new Error("Unconfirmed outcome");
+      return outcome;
+    };
+    const expired = "Your sign-in to the console expired. Sign in again, then retry.";
+    const unconfirmed = "The change could not be confirmed. Check activity history before trying again.";
+    const protectedText = "This account or group changed outside the console. Reload the page to see it as it is now.";
+
+    // Readable 16-character passwords: no 0/O or 1/l/I, always upper, lower and digit.
+    const generatePassword = () => {
+      const sets = ["ABCDEFGHJKMNPQRSTUVWXYZ", "abcdefghijkmnpqrstuvwxyz", "23456789"];
+      const all = sets.join("");
+      const pick = (chars) => {
+        const limit = 256 - (256 % chars.length);
+        const byte = new Uint8Array(1);
+        do crypto.getRandomValues(byte); while (byte[0] >= limit);
+        return chars[byte[0] % chars.length];
+      };
+      const letters = sets.map(pick);
+      while (letters.length < 16) letters.push(pick(all));
+      for (let i = letters.length - 1; i > 0; i -= 1) {
+        const j = Number.parseInt(pick("0123456789abcdef"), 16) % (i + 1);
+        [letters[i], letters[j]] = [letters[j], letters[i]];
+      }
+      return letters.join("");
+    };
+    for (const control of page.querySelectorAll(".password-control")) {
+      const input = control.querySelector("input");
+      const show = control.querySelector("[data-password-show]");
+      const generate = control.querySelector("[data-password-generate]");
+      const reveal = (visible) => {
+        input.type = visible ? "text" : "password";
+        show.textContent = visible ? "Hide" : "Show";
+        show.setAttribute("aria-pressed", String(visible));
+      };
+      show.addEventListener("click", () => reveal(input.type === "password"));
+      generate.addEventListener("click", () => {
+        input.value = generatePassword();
+        reveal(true);
+        input.focus();
+        input.select();
+      });
+      input.form?.addEventListener("reset", () => reveal(false));
+      show.disabled = false;
+      generate.disabled = false;
+    }
+
+    const report = (holder, message, { failed = false } = {}) => {
+      const status = holder.querySelector("[data-status]");
+      const history = holder.querySelector("[data-history]");
+      status.textContent = message;
+      status.classList.toggle("is-error", failed);
+      if (history) history.hidden = !failed;
+    };
+
+    // Add person.
+    const panel = page.querySelector("[data-add-person-panel]");
+    const openers = document.querySelectorAll("[data-add-person-open]");
+    if (panel) {
+      const form = panel.querySelector("form");
+      const cancel = panel.querySelector("[data-add-person-cancel]");
+      const submit = form.querySelector("button[type='submit']");
+      let opener = null;
+      const close = () => {
+        panel.hidden = true;
+        openers.forEach((button) => button.setAttribute("aria-expanded", "false"));
+        form.reset();
+        report(panel, "");
+        opener?.focus();
+      };
+      openers.forEach((button) => {
+        button.addEventListener("click", () => {
+          if (!panel.hidden) { form.elements.username.focus(); return; }
+          opener = button;
+          panel.hidden = false;
+          openers.forEach((other) => other.setAttribute("aria-expanded", "true"));
+          form.elements.username.focus();
+        });
+        button.disabled = false;
+      });
+      cancel.addEventListener("click", close);
+      panel.addEventListener("keydown", (event) => { if (event.key === "Escape") close(); });
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (submit.disabled) return;
+        const { username, password } = form.elements;
+        const name = username.value.trim();
+        if (!/^[A-Za-z0-9._-]{1,64}$/.test(name)) {
+          report(panel, "Use letters, numbers, dots, dashes or underscores for the username.", { failed: true });
+          username.focus();
+          return;
+        }
+        if (!password.value) {
+          report(panel, "Choose a password, or use Generate.", { failed: true });
+          password.focus();
+          return;
+        }
+        submit.disabled = true;
+        report(panel, `Adding ${name}…`);
+        try {
+          const outcome = await send(form.action, { username: name, password: password.value });
+          switch (outcome) {
+            case "account_created":
+              password.value = "";
+              reloadWith(`${name} was added. Choose what they can open below.`);
+              return;
+            case "account_already_exists":
+              report(panel, `Someone called ${name} already exists. Pick another username.`, { failed: true });
+              username.focus();
+              break;
+            case "account_rejected":
+            case "invalid":
+              report(panel, "The directory turned this down. Passwords need at least 8 characters, with three of: capitals, small letters, numbers and symbols.", { failed: true });
+              password.focus();
+              break;
+            case "expired": report(panel, expired, { failed: true }); return;
+            default: throw new Error("Unconfirmed outcome");
+          }
           submit.disabled = false;
-          return;
+        } catch {
+          report(panel, unconfirmed, { failed: true });
         }
-        if (response.status === 401 || response.status === 403) {
-          status.textContent = "Your administrator session expired. Sign in again.";
-          return;
-        }
-        if (!response.ok) throw new Error("Unconfirmed response");
-        const operation = await response.json();
-        switch (operation.outcome) {
-          case "group_member_added":
-          case "group_member_removed":
-            if (create.hasAttribute("data-file-sharing")) {
-              window.location.reload();
+      });
+      submit.disabled = false;
+      cancel.disabled = false;
+    }
+
+    // Each person.
+    for (const person of page.querySelectorAll("[data-person][data-guid]")) {
+      const account = { username: person.dataset.name, guid: person.dataset.guid };
+      const membership = async (group, add) => send(add ? "/api/operations/group-add" : "/api/operations/group-remove",
+        { ...account, group });
+
+      for (const access of person.querySelectorAll("[data-folder-access]")) {
+        const folder = access.querySelector(".access-label").textContent.trim();
+        const editor = { guid: access.dataset.editorGuid, name: access.dataset.editorName };
+        const viewer = access.dataset.viewerGuid ? { guid: access.dataset.viewerGuid, name: access.dataset.viewerName } : null;
+        const member = { editor: access.dataset.editorMember === "true", viewer: access.dataset.viewerMember === "true" };
+        const level = () => member.editor ? "edit" : member.viewer ? "view" : "none";
+        const show = () => {
+          const current = level();
+          access.dataset.level = current;
+          access.querySelectorAll("input").forEach((input) => {
+            input.checked = input.type === "checkbox" ? current === "edit" : input.value === current;
+          });
+        };
+        const words = { edit: "can edit", view: "can view", none: viewer ? "can't open" : "can't edit" };
+        access.addEventListener("change", async (event) => {
+          const input = event.target;
+          const target = input.type === "checkbox" ? (input.checked ? "edit" : "none") : input.value;
+          if (target === level()) return;
+          const steps = [];
+          if (target === "edit" && !member.editor) steps.push([editor, true, "editor"]);
+          if (target === "view" && viewer && !member.viewer) steps.push([viewer, true, "viewer"]);
+          if (target !== "edit" && member.editor) steps.push([editor, false, "editor"]);
+          if (target === "none" && viewer && member.viewer) steps.push([viewer, false, "viewer"]);
+          access.disabled = true;
+          access.setAttribute("aria-busy", "true");
+          report(person, `Saving ${folder} access…`);
+          try {
+            for (const [group, add, role] of steps) {
+              const outcome = await membership(group, add);
+              if (outcome === (add ? "group_member_added" : "group_member_removed")) { member[role] = add; continue; }
+              show();
+              report(person, outcome === "expired" ? expired : outcome === "account_protected" ? protectedText : `The directory didn't accept the ${folder} change.`, { failed: true });
               return;
             }
-            create.reset();
-            status.textContent = operation.outcome === "group_member_added"
-              ? "Account added to the group. Reload this page to see its memberships."
-              : "Account removed from the group. Reload this page to see its memberships.";
-            break;
-          case "account_disabled":
-            create.reset();
-            status.textContent = "Account disabled. Reload this page to see its updated status.";
-            break;
-          case "password_reset":
-            create.reset();
-            status.textContent = "Password reset.";
-            break;
-          case "account_protected":
-            status.textContent = membership ? "The account or group is protected or has changed. Reload to see available choices." : "This account is protected or has changed. Reload to see available accounts.";
-            break;
-          case "account_created":
-            create.reset();
-            status.textContent = "Account created. Reload this page to see it in the list.";
-            break;
-          case "account_already_exists":
-            status.textContent = "An account with that username already exists.";
-            break;
-          case "account_rejected":
-            status.textContent = membership || disable ? "The directory rejected the change." : existing ? "The directory rejected the new password. Check the office password rules." : "The directory rejected the account. Check the username and password rules.";
-            break;
-          default: throw new Error("Unconfirmed outcome");
-        }
-        submit.disabled = false;
-      } catch {
-        status.textContent = "The change could not be confirmed. Check activity history before trying again.";
-      } finally {
-        history.hidden = false;
+            show();
+            report(person, `Saved. ${person.dataset.name} ${words[level()]} ${folder}.`);
+          } catch {
+            show();
+            report(person, unconfirmed, { failed: true });
+          } finally {
+            access.disabled = false;
+            access.removeAttribute("aria-busy");
+          }
+        });
+        access.disabled = false;
       }
-    });
+
+      const manage = person.querySelector("[data-person-manage]");
+      const details = person.querySelector("[data-person-panel]");
+      if (!manage || !details) continue;
+      manage.addEventListener("click", () => {
+        const open = details.hidden;
+        details.hidden = !open;
+        manage.setAttribute("aria-expanded", String(open));
+        person.classList.toggle("is-open", open);
+      });
+      manage.disabled = false;
+
+      const reset = details.querySelector("[data-person-reset]");
+      const resetButton = reset.querySelector("button[type='submit']");
+      reset.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (resetButton.disabled) return;
+        const { password } = reset.elements;
+        if (!password.value) { report(person, "Type a new password, or use Generate.", { failed: true }); password.focus(); return; }
+        resetButton.disabled = true;
+        report(person, "Setting the new password…");
+        try {
+          const outcome = await send(reset.action, { ...account, password: password.value });
+          if (outcome === "password_reset") {
+            reset.reset();
+            report(person, `New password set. Give it to ${account.username} in person.`);
+          } else if (outcome === "account_rejected" || outcome === "invalid") {
+            report(person, "The directory turned this password down. Use at least 8 characters, with three of: capitals, small letters, numbers and symbols.", { failed: true });
+          } else if (outcome === "expired") {
+            report(person, expired, { failed: true }); return;
+          } else if (outcome === "account_protected") {
+            report(person, protectedText, { failed: true });
+          } else throw new Error("Unconfirmed outcome");
+          resetButton.disabled = false;
+        } catch {
+          report(person, unconfirmed, { failed: true });
+        }
+      });
+      resetButton.disabled = false;
+
+      const groups = details.querySelector("[data-person-groups]");
+      if (groups) {
+        groups.addEventListener("change", async (event) => {
+          const box = event.target;
+          const group = { guid: box.dataset.groupGuid, name: box.dataset.groupName };
+          groups.disabled = true;
+          report(person, `Updating ${group.name}…`);
+          try {
+            const outcome = await membership(group, box.checked);
+            if (outcome === (box.checked ? "group_member_added" : "group_member_removed")) {
+              report(person, box.checked ? `Added to ${group.name}.` : `Removed from ${group.name}.`);
+            } else {
+              box.checked = !box.checked;
+              report(person, outcome === "expired" ? expired : outcome === "account_protected" ? protectedText : `The directory didn't accept the ${group.name} change.`, { failed: true });
+            }
+          } catch {
+            box.checked = !box.checked;
+            report(person, unconfirmed, { failed: true });
+          } finally {
+            groups.disabled = false;
+          }
+        });
+        groups.disabled = false;
+      }
+
+      const disable = details.querySelector("[data-person-disable]");
+      const disableButton = disable.querySelector("button[type='submit']");
+      disable.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (disableButton.disabled) return;
+        if (!disable.elements.confirm.checked) {
+          report(person, `Tick the box to confirm you want to disable ${account.username}.`, { failed: true });
+          disable.elements.confirm.focus();
+          return;
+        }
+        disableButton.disabled = true;
+        report(person, `Disabling ${account.username}…`);
+        try {
+          const outcome = await send(disable.action, account);
+          if (outcome === "account_disabled") { reloadWith(`${account.username} is disabled and can no longer sign in.`); return; }
+          if (outcome === "expired") { report(person, expired, { failed: true }); return; }
+          report(person, outcome === "account_protected" ? protectedText : "The directory didn't disable the account.", { failed: true });
+          disableButton.disabled = false;
+        } catch {
+          report(person, unconfirmed, { failed: true });
+        }
+      });
+      disableButton.disabled = false;
+    }
   }
 
   try {

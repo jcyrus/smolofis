@@ -854,41 +854,45 @@ def exercise(db, tls, passwords, uid):
             group = {'guid': guid(entry(db, OFFICE_GROUP)), 'name': OFFICE_GROUP}
             status, html, _ = request('/console/people')
             assert status == 200
-            assert b'Edit group membership' in html and group['guid'].encode() in html
+            assert b'data-add-person-panel' in html and group['guid'].encode() in html
             assert target['guid'].encode() in html
-            choices = re.search(rb'id="membership-group".*?</select>', html, re.DOTALL).group()
             for name in (ADMIN_GROUP, UNAPPROVED_GROUP):
                 protected = {'guid': guid(entry(db, name)), 'name': name}
-                assert protected['guid'].encode() not in choices
+                # People offers only approved groups; protected GUIDs never reach the page.
+                assert protected['guid'].encode() not in html
                 completed.append(change('group-add', {**target, 'group': protected}, 'account_protected'))
             membership = {**target, 'group': group}
 
-            def office_form(expected, expected_group, direction):
+            def office_access(level):
+                # The person's Office control as People renders it: the level it
+                # shows and the viewer and editor groups its choices change.
                 status, body, _ = request('/console/people')
                 assert status == 200
-                forms = re.findall(rb'<form [^>]*data-file-sharing.*?</form>', body, re.DOTALL)
-                form, = [f.decode() for f in forms if target['guid'].encode() in f]
-                assert expected in form
-                group_guid, group_name = re.search(r'name="group" value="([^"]+)" data-name="([^"]+)"', form).groups()
-                assert group_name == expected_group and f'name="membership" value="{direction}"' in form
-                return {**target, 'group': {'guid': group_guid, 'name': group_name}}
+                person = re.search(rb'<li class="person[^"]*"[^>]*data-guid="' + target['guid'].encode()
+                                   + rb'".*?</li>', body, re.DOTALL).group().decode()
+                control = re.search(r'<fieldset [^>]*data-folder-access[^>]*>', person).group()
+                data = dict(re.findall(r'data-([a-z-]+)="([^"]*)"', control))
+                assert data['level'] == level, (data['level'], level)
+                assert (data['viewer-name'], data['editor-name']) == (OFFICE_GROUP, EDITORS)
+                return {role: {**target, 'group': {'guid': data[role + '-guid'], 'name': data[role + '-name']}}
+                        for role in ('viewer', 'editor')}
 
             with office_member(passwords[TARGET]) as files:
                 member_access(files, 'none')
-                added = change('group-add', office_form('Enable viewing', OFFICE_GROUP, 'add'), 'group_member_added')
+                added = change('group-add', office_access('none')['viewer'], 'group_member_added')
                 assert added['group'] == group and member(db)
                 completed.append(added)
                 member_access(files, 'read')
-                completed.append(change('group-add', office_form('Allow editing', EDITORS, 'add'), 'group_member_added'))
+                completed.append(change('group-add', office_access('view')['editor'], 'group_member_added'))
                 member_access(files, 'write')
                 sids = [str(ndr_unpack(security.dom_sid, entry(db, name)['objectSid'][0]))
                         for name in (OFFICE_GROUP, EDITORS)]
                 run('docker', 'exec', files, 'bash', '/check-member-backup', 'SMOLOFIS', *sids)
                 member_access(files, 'write', 'reports')
-                completed.append(change('group-remove', office_form('Change to can view', EDITORS, 'remove'), 'group_member_removed'))
+                completed.append(change('group-remove', office_access('edit')['editor'], 'group_member_removed'))
                 member_access(files, 'read')
                 member_access(files, 'read', 'reports')
-                office_form('Allow editing', EDITORS, 'add')
+                office_access('view')
                 assert member(db)
                 completed.append(change('group-remove', membership, 'group_member_removed'))
                 assert not member(db)
@@ -936,7 +940,7 @@ def exercise(db, tls, passwords, uid):
             systemctl('restart', *UNITS)
             login()
             status, html, _ = request('/console/people')
-            assert status == 200 and b'data-file-sharing' not in html and b'data-create-account' in html
+            assert status == 200 and b'data-folder-access' not in html and b'data-create-account' in html
             run('docker', 'start', SMB)
             try:
                 completed.extend(check_office(request, actor, uid))

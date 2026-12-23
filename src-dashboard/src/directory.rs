@@ -28,8 +28,59 @@ impl Identity {
 pub struct Account {
     pub name: String,
     pub enabled: bool,
+    /// Created by the console (its description marks it), whether or not it
+    /// is currently eligible for changes. Disabled staff keep this flag.
+    pub staff: bool,
     pub managed_guid: Option<String>,
     pub memberships: Vec<String>,
+}
+
+impl Account {
+    /// Up to two letters for the person's monogram.
+    pub fn initials(&self) -> String {
+        let mut parts = self
+            .name
+            .split(['.', '_', '-'])
+            .filter(|part| !part.is_empty());
+        let first = parts.next().unwrap_or(&self.name);
+        let mut letters: String = match parts.next() {
+            Some(second) => first
+                .chars()
+                .take(1)
+                .chain(second.chars().take(1))
+                .collect(),
+            None => first.chars().take(2).collect(),
+        };
+        letters.make_ascii_uppercase();
+        letters
+    }
+
+    /// "edit", "view" or "none" for a shared folder's access groups.
+    pub fn level(&self, folder: &Folder) -> &'static str {
+        if self.memberships.contains(&folder.editor.name) {
+            "edit"
+        } else if folder
+            .viewer
+            .as_ref()
+            .is_some_and(|viewer| self.memberships.contains(&viewer.name))
+        {
+            "view"
+        } else {
+            "none"
+        }
+    }
+
+    pub fn member_of(&self, group: &crate::admin_worker::GroupInput) -> bool {
+        self.memberships.contains(&group.name)
+    }
+}
+
+/// A shared folder whose access People manages through directory groups: an
+/// editor group, and a viewer group unless the folder is readable without one.
+pub struct Folder {
+    pub name: String,
+    pub viewer: Option<crate::admin_worker::GroupInput>,
+    pub editor: crate::admin_worker::GroupInput,
 }
 
 pub struct Inventory {
@@ -56,10 +107,76 @@ impl Inventory {
         (reader.guid != writer.guid).then_some((reader, writer))
     }
 
-    pub fn has_managed_targets(&self) -> bool {
+    /// Office staff: accounts the console created, active or disabled.
+    pub fn people(&self) -> Vec<&Account> {
         self.accounts
             .iter()
-            .any(|account| account.managed_guid.is_some())
+            .filter(|account| account.staff || account.managed_guid.is_some())
+            .collect()
+    }
+
+    /// Built-in and service accounts the console does not manage.
+    pub fn system_accounts(&self) -> Vec<&Account> {
+        self.accounts
+            .iter()
+            .filter(|account| !account.staff && account.managed_guid.is_none())
+            .collect()
+    }
+
+    /// Shared folders whose access follows directory groups. The Office pair
+    /// comes from office-groups.json; other folders follow the "<Share>
+    /// Editors" / "<Share> Viewers" names that `office-migrate prepare`
+    /// creates. Empty while the standalone file server decides access, so
+    /// People never shows controls that would not change what people can open.
+    pub fn folders(&self) -> Vec<Folder> {
+        if std::env::var("SMOLOFIS_OFFICE_PERMISSIONS").as_deref() == Ok("true") {
+            return Vec::new();
+        }
+        let mut folders = Vec::new();
+        if let Some((reader, writer)) = self.office_groups() {
+            folders.push(Folder {
+                name: "Office".into(),
+                viewer: Some(reader.clone()),
+                editor: writer.clone(),
+            });
+        }
+        for editor in &self.managed_groups {
+            let Some(share) = editor.name.strip_suffix(" Editors") else {
+                continue;
+            };
+            if share.is_empty()
+                || folders
+                    .iter()
+                    .any(|folder| folder.editor.guid == editor.guid || folder.name == share)
+            {
+                continue;
+            }
+            let viewer = self
+                .managed_groups
+                .iter()
+                .find(|group| group.name == format!("{share} Viewers"))
+                .cloned();
+            folders.push(Folder {
+                name: share.into(),
+                viewer,
+                editor: editor.clone(),
+            });
+        }
+        folders
+    }
+
+    /// Approved groups that are not a folder's access group.
+    pub fn other_groups(&self) -> Vec<&crate::admin_worker::GroupInput> {
+        let folders = self.folders();
+        self.managed_groups
+            .iter()
+            .filter(|group| {
+                !folders.iter().any(|folder| {
+                    folder.editor.guid == group.guid
+                        || folder.viewer.as_ref().is_some_and(|v| v.guid == group.guid)
+                })
+            })
+            .collect()
     }
 }
 
@@ -484,6 +601,7 @@ impl Directory for AdDirectory {
                     Ok(Account {
                         name: name.into(),
                         enabled: flags & 2 == 0,
+                        staff: attribute(entry, "description") == Ok(MANAGED_ACCOUNT),
                         managed_guid,
                         memberships,
                     })
@@ -552,6 +670,96 @@ impl Directory for AdDirectory {
 
 #[cfg(test)]
 mod tests {
+
+    fn person(name: &str, staff: bool, guid: bool, memberships: &[&str]) -> Account {
+        Account {
+            name: name.into(),
+            enabled: guid,
+            staff,
+            managed_guid: guid.then(|| "ab".repeat(16)),
+            memberships: memberships.iter().map(|m| m.to_string()).collect(),
+        }
+    }
+
+    fn group(name: &str, guid: &str) -> crate::admin_worker::GroupInput {
+        crate::admin_worker::GroupInput {
+            guid: guid.repeat(16),
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn people_separates_staff_from_built_in_accounts_and_keeps_disabled_staff() {
+        let inventory = Inventory {
+            accounts: vec![
+                person("Administrator", false, false, &[]),
+                person("hongtien", true, true, &[]),
+                person("former", true, false, &[]),
+            ],
+            groups: Vec::new(),
+            managed_groups: Vec::new(),
+            limited: false,
+        };
+        let names =
+            |accounts: Vec<&Account>| accounts.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(inventory.people()), ["hongtien", "former"]);
+        assert_eq!(names(inventory.system_accounts()), ["Administrator"]);
+    }
+
+    #[test]
+    fn folders_follow_share_group_names_and_levels_read_from_memberships() {
+        let inventory = Inventory {
+            accounts: Vec::new(),
+            groups: Vec::new(),
+            managed_groups: vec![
+                group("Office Viewers", "01"),
+                group("Office Editors", "02"),
+                group("Public Editors", "03"),
+                group("Front desk", "04"),
+                group(" Editors", "05"),
+            ],
+            limited: false,
+        };
+        let folders = inventory.folders();
+        let shape: Vec<_> = folders
+            .iter()
+            .map(|f| (f.name.as_str(), f.viewer.is_some()))
+            .collect();
+        assert_eq!(shape, [("Office", true), ("Public", false)]);
+        let others: Vec<_> = inventory
+            .other_groups()
+            .iter()
+            .map(|g| g.name.as_str())
+            .collect();
+        assert_eq!(others, ["Front desk", " Editors"]);
+        let (office, public) = (&folders[0], &folders[1]);
+        let viewer = person("a", true, true, &["Office Viewers"]);
+        let editor = person(
+            "b",
+            true,
+            true,
+            &["Office Viewers", "Office Editors", "Public Editors"],
+        );
+        let nobody = person("c", true, true, &[]);
+        assert_eq!(
+            (viewer.level(office), viewer.level(public)),
+            ("view", "none")
+        );
+        assert_eq!(
+            (editor.level(office), editor.level(public)),
+            ("edit", "edit")
+        );
+        assert_eq!(nobody.level(office), "none");
+    }
+
+    #[test]
+    fn initials_use_two_letters() {
+        let initials = |name| person(name, true, true, &[]).initials();
+        assert_eq!(initials("hongtien"), "HO");
+        assert_eq!(initials("nguyen.thuan"), "NT");
+        assert_eq!(initials("x"), "X");
+        assert_eq!(initials("-a"), "A");
+    }
     use super::*;
     #[test]
     fn usernames_cannot_change_bind_realm_or_search() {
