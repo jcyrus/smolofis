@@ -74,7 +74,7 @@ services:
 
   # -------------------------------------------------------------- Coolify --
   coolify:
-    image: docker.io/coollabsio/coolify:4.5.3
+    image: docker.io/coollabsio/coolify:4.7.13
     container_name: smolofis-coolify
     restart: unless-stopped
     depends_on:

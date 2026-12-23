@@ -62,6 +62,9 @@ jobs:
       - name: Check shell scripts
         run: shellcheck -S warning scripts/*.sh scripts/dev/identity/verify-audit-lifecycle.sh config/initramfs/smolofis-machine-id config/initramfs/smolofis-machine-id-tools
 
+      - name: Check stack image pins
+        run: scripts/check-image-pins.sh
+
       - name: Check lab Python syntax
         run: python3 -m compileall -q scripts/dev/identity/vm scripts/directory
 
@@ -133,6 +136,20 @@ jobs:
           else
             echo "version=0.1.0-dev.${GITHUB_RUN_NUMBER}" >> "${GITHUB_OUTPUT}"
           fi
+
+      - name: Export preloaded images from the classic Docker image store
+        # The runner's containerd image store did not keep Coolify 4.7.13's
+        # zstd image complete after a pull, so docker save wrote it without
+        # its config (or refused the platform). The classic store exports
+        # complete, loadable images; the appliance's containerd store loads them.
+        run: |
+          docker info --format 'before: {{.ServerVersion}} {{.Driver}} {{json .DriverStatus}}'
+          config=/etc/docker/daemon.json
+          current="$(sudo cat "${config}" 2>/dev/null || echo '{}')"
+          jq '.features["containerd-snapshotter"] = false' <<< "${current}" | sudo tee "${config}" >/dev/null
+          sudo systemctl restart docker
+          for _ in {1..30}; do docker info >/dev/null 2>&1 && break; sleep 1; done
+          docker info --format 'after: {{.ServerVersion}} {{.Driver}} {{json .DriverStatus}}'
 
       - name: Build ISO
         run: |
