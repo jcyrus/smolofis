@@ -11,6 +11,15 @@ import sys
 CONFIG = Path('/etc/smolofis')
 ADMIN = '/usr/local/bin/smolofis-admin'
 SYSTEMCTL = '/usr/bin/systemctl'
+CONSOLE_UNITS = ('smolofis-admin-worker.service', 'smolofis-console-preview.service',
+                 'smolofis-console-https-preview.service')
+
+
+def console_running():
+    # The setup check refuses a non-empty Tailscale Serve configuration, which the
+    # running console's own HTTPS preview holds, so a started console must be detected first.
+    return subprocess.run([SYSTEMCTL, 'is-active', '--quiet', *CONSOLE_UNITS],
+                          timeout=10).returncode == 0
 
 
 def main():
@@ -28,11 +37,20 @@ def main():
         if json.load(plan).get('bind_loopback') is not False:
             raise RuntimeError('Automatic startup requires a dedicated-only directory address')
 
+    if console_running():
+        print('Console is already running.')
+        return
+
     subprocess.run([SYSTEMCTL, 'start', 'smolofis-directory.service'], check=True, timeout=130)
     subprocess.run([ADMIN, 'console-setup-check'], check=True, timeout=15,
                    stdout=subprocess.DEVNULL)
-    subprocess.run([SYSTEMCTL, 'start', 'smolofis-admin-worker.service',
-                    'smolofis-console-https-preview.service'], check=True, timeout=30)
+    try:
+        subprocess.run([SYSTEMCTL, 'start', 'smolofis-admin-worker.service',
+                        'smolofis-console-https-preview.service'], check=True, timeout=30)
+    except subprocess.SubprocessError:
+        # systemctl can lose its D-Bus connection during boot after the units started.
+        if not console_running():
+            raise
 
 
 if __name__ == '__main__':
