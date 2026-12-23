@@ -478,7 +478,7 @@ if [[ ${PRECACHE_IMAGES} -eq 1 ]]; then
         readonly DOCKER_STACK_IMAGES=(
             "gitea/gitea:28.2.0"
             "gitea/act_runner:0.6.1"
-            "docker.io/coollabsio/coolify:4.5.3"
+            "docker.io/coollabsio/coolify:4.7.13"
             "postgres:15.19-alpine"
             "redis:7.4.12-alpine"
             "traefik:v3.7.16"
