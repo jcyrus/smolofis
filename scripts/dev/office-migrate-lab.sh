@@ -168,6 +168,11 @@ expect_ok "${DC}" Public guest 'get notice.txt /tmp/n.txt'
 # Keep Office private to its owner, so viewers can read old files only through
 # the group grants the cutover adds.
 host 'chmod -R o-rwx data/standalone-smb/office'
+# Like the appliance, Public belongs to the standalone guest account's group
+# and gives "other" nothing, so after cutover guests read only through the
+# guest entry the cutover adds.
+docker exec "${STANDALONE}" sh -ec 'chgrp -R public-reader /shares/public; chmod -R g+rX,o-rwx /shares/public; chmod g+s /shares/public'
+expect_ok "${DC}" Public guest 'get notice.txt /tmp/n2.txt'
 pass "standalone server serves Office to the shared office login and Public to guests"
 
 office_files() { local command=$1; shift; docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
