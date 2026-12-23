@@ -41,7 +41,17 @@ pub fn connection() -> Option<Connection> {
     if std::fs::symlink_metadata(path).is_err() {
         return None;
     }
-    parse(&crate::enrollment::read_configuration(path).ok()?)
+    let parsed = crate::enrollment::read_configuration(path)
+        .ok()
+        .and_then(|bytes| parse(&bytes));
+    if parsed.is_none() {
+        // People then falls back to generic sign-in text; say why.
+        tracing::warn!(
+            path = CONNECTION,
+            "office file service connection details are untrusted or invalid"
+        );
+    }
+    parsed
 }
 
 fn parse(bytes: &[u8]) -> Option<Connection> {

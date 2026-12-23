@@ -5,9 +5,9 @@ Commands (root):
   join           join the member to the directory (one time, persistent)
   run            run the member in the foreground (systemd ExecStart)
   status         report configuration, join and container state as JSON
-  grant-existing [--confirm]
-                 grant each share's groups and guest reads on files already in
-                 the shares, for access added after the migration
+  grant-signed-in-read [--confirm]
+                 give Domain Users read on files already in guest-read shares
+                 that have no entry for it, from the serving member
   migrate-plan   read the standalone file server and propose office-files.json
   migrate-prepare [--confirm]
                  create the planned directory groups, approve them for the
@@ -19,7 +19,7 @@ Commands (root):
   migrate-rollback [--confirm]
                  stop the member and restore the standalone server
 
-Without --confirm, migrate-* and grant-existing only report what they would do.
+Without --confirm, migrate-* and grant-signed-in-read only report what they would do.
 
 Inputs:
   /etc/smolofis/office-files.json     address, NetBIOS name, shares and groups
@@ -728,14 +728,13 @@ def migrate_cutover(confirm, allow_empty):
     return plan
 
 
-def grant_existing(confirm):
+def grant_signed_in_read(confirm):
     office, plan = load(CONFIG)
-    report = {'confirmed': confirm, 'shares': [share['name'] for share in office['shares']],
-              'steps': ["grant each share's groups and guest reads on every file and folder "
-                        'already in it, from the serving member; other entries stay as they are']}
-    if not confirm:
-        report['next'] = 'run again with --confirm'
-        return report
+    shares = [share['name'] for share in office['shares'] if share['guest_read']]
+    report = {'confirmed': confirm, 'shares': shares,
+              'grant': 'Domain Users read, on files and folders with no entry for Domain Users; '
+                       'other entries and the ACL mask stay as they are'}
+    require(shares, 'no share allows guest reads, so there is nothing to grant')
     running = docker('inspect', '-f', '{{.State.Running}}', CONTAINER, check=False)
     require(running.stdout.strip() == 'true',
             f'the office file service is not running; start it with systemctl start {UNIT}')
@@ -743,9 +742,16 @@ def grant_existing(confirm):
     loaded = docker('exec', CONTAINER, 'cat', '/etc/samba/office-files-acl.tsv').stdout
     require(loaded == render_files(office, plan)['office-files-acl.tsv'],
             f'the office file service runs an older configuration; restart it with systemctl restart {UNIT}')
-    result = subprocess.run(['docker', 'exec', CONTAINER, '/usr/local/sbin/office-files-entrypoint',
-                             'acl-existing-live'], capture_output=True, text=True, timeout=1800)
-    require(result.returncode == 0, f'granting access on existing files failed: {result.stderr.strip()[-300:]}')
+    if not confirm:
+        report['next'] = 'run again with --confirm'
+        return report
+    try:
+        result = subprocess.run(['docker', 'exec', CONTAINER, '/usr/local/sbin/office-files-entrypoint',
+                                 'grant-signed-in-read'], capture_output=True, text=True, timeout=1800)
+    except subprocess.TimeoutExpired:
+        raise ValueError('no answer after 30 minutes; the grant may still be running in the member. '
+                         'Run again later: it skips files that already have the entry') from None
+    require(result.returncode == 0, f'granting read on existing files failed: {result.stderr.strip()[-300:]}')
     report['state'] = 'completed'
     return report
 
@@ -783,15 +789,16 @@ def migrate_rollback(confirm):
 
 def main(argv):
     parser = argparse.ArgumentParser(prog='smolofis-admin office-files')
-    parser.add_argument('command', choices=['render', 'join', 'run', 'status', 'grant-existing', 'migrate-plan',
-                                            'migrate-prepare', 'migrate-cutover', 'migrate-rollback'])
+    parser.add_argument('command', choices=['render', 'join', 'run', 'status', 'grant-signed-in-read',
+                                            'migrate-plan', 'migrate-prepare', 'migrate-cutover',
+                                            'migrate-rollback'])
     parser.add_argument('--confirm', action='store_true',
-                        help='make the changes (migrate-* and grant-existing only)')
+                        help='make the changes (migrate-* and grant-signed-in-read only)')
     parser.add_argument('--allow-empty-groups', action='store_true',
                         help='cut over even if a share would have no editors (migrate-cutover only)')
     args = parser.parse_args(argv)
-    if args.confirm and not (args.command.startswith('migrate-') or args.command == 'grant-existing'):
-        parser.error('--confirm applies only to migrate-* and grant-existing')
+    if args.confirm and not (args.command.startswith('migrate-') or args.command == 'grant-signed-in-read'):
+        parser.error('--confirm applies only to migrate-* and grant-signed-in-read')
     if args.allow_empty_groups and args.command != 'migrate-cutover':
         parser.error('--allow-empty-groups applies only to migrate-cutover')
     try:
@@ -806,8 +813,8 @@ def main(argv):
             return 1
         elif args.command == 'status':
             result = status()
-        elif args.command == 'grant-existing':
-            result = grant_existing(args.confirm)
+        elif args.command == 'grant-signed-in-read':
+            result = grant_signed_in_read(args.confirm)
         elif args.command == 'migrate-cutover':
             result = migrate_cutover(args.confirm, args.allow_empty_groups)
         elif args.command == 'migrate-rollback':

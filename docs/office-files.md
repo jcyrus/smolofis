@@ -92,9 +92,9 @@ Samba's state, including the machine account secret, is kept in
 
 On start, the service grants each share's groups access on the share folder,
 with inherited defaults for new files and folders. It does not change existing
-files; the migration does that once. After an update adds a grant (for
-example, `Domain Users` read on guest-read shares), restart the service and
-run `office-files grant-existing --confirm` to apply it to existing files.
+files; the migration does that once. Shares migrated before guest-read
+shares granted `Domain Users` read need `office-files grant-signed-in-read`
+once, after the service restarts with the new configuration.
 
 ## Commands
 
@@ -104,15 +104,19 @@ sudo smolofis-admin office-files render      # validate office-files.json and wr
 sudo smolofis-admin office-files join        # join the directory once, with the directory administrator secret
 sudo smolofis-admin office-files status      # configuration, image, join, container and trust state as JSON
 sudo systemctl start smolofis-office-files.service
-sudo smolofis-admin office-files grant-existing            # dry run: what would be granted on existing files
-sudo smolofis-admin office-files grant-existing --confirm  # grant each share's groups on existing files
+sudo smolofis-admin office-files grant-signed-in-read            # dry run: checks the service, lists the shares
+sudo smolofis-admin office-files grant-signed-in-read --confirm  # give Domain Users read on existing files
 ```
 
-`grant-existing` runs inside the serving container and uses its directory
-connection; a second winbindd on the same state would disturb the serving one.
-It refuses when the service is stopped, or when it was started with an older
-ACL list than `office-files.json` renders (restart it first). It adds entries
-and leaves other entries on the files as they are.
+`grant-signed-in-read` gives `Domain Users` read on every file and folder in
+guest-read shares that has no entry for that group. It does not touch other
+entries or the ACL mask, so access an administrator narrowed stays narrowed,
+and it skips symbolic links. It runs inside the serving container and uses its
+directory connection; a second winbindd on the same state would disturb the
+serving one. Both the dry run and `--confirm` refuse when the service is
+stopped or was started with an older ACL list than `office-files.json`
+renders (restart it first). Only one grant runs at a time; after a timeout it
+may still be running, and running it again later skips files already done.
 
 The image enables `smolofis-office-files.service`, but it starts only when
 `/etc/smolofis/office-files.json` and the join secret under
@@ -248,8 +252,9 @@ standalone server serves through prepare, cutover refuses empty groups,
 viewers read the old files only through the new group grants, the old login
 is refused after cutover and works again after rollback, and modes and ACLs
 match the pre-cutover snapshot. A signed-in viewer reads Public but cannot
-write it, and `office-files grant-existing` restores read access on a file
-that lacks the `Domain Users` entry while the member serves. The lab removes production-named containers
+write it, and `office-files grant-signed-in-read` restores read access on a
+file that lacks the `Domain Users` entry while the member serves, without
+putting back an entry the administrator removed or changing the mask. The lab removes production-named containers
 only when they are on its own network.
 
 ### Native macOS check

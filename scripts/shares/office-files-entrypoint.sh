@@ -6,8 +6,9 @@
 #                           administrator password from stdin
 #   testjoin                verify the machine account against the directory
 #   serve                   run winbindd and smbd until either exits
-#   acl-existing-live       inside the serving container: grant the share
-#                           groups on existing files through its winbindd
+#   grant-signed-in-read    inside the serving container: give Domain Users
+#                           read on existing files of guest-read shares that
+#                           have no entry for it, through its winbindd
 #
 # The rendered configuration is mounted at /etc/samba (read-only). Samba's
 # state, including the machine account secret, is mounted at /var/lib/samba
@@ -70,6 +71,31 @@ apply_existing_acls() {
     done < "${ACLS}"
 }
 
+# Give signed-in people (Domain Users) read on what is already in guest-read
+# shares, for shares migrated before that grant existed. Only files and
+# folders with no entry for the group get one; other entries and the ACL mask
+# stay as the administrator left them. Symbolic links are skipped.
+apply_signed_in_read() {
+    [[ -f "${ACLS}" ]] || return 0
+    local path group perm entry gid item
+    while IFS=$'\t' read -r path group perm; do
+        [[ "${group}" == "Domain Users" ]] || continue
+        [[ -d "${path}" ]] || die "share folder ${path} is missing"
+        entry="$(acl_entry "${group}")"
+        gid="${entry#g:}"
+        while IFS= read -r -d '' item; do
+            if getfacl -cpn -- "${item}" | grep -q "^group:${gid}:"; then
+                continue
+            fi
+            if [[ -d "${item}" ]]; then
+                setfacl -n -m "g:${gid}:${perm},d:g:${gid}:${perm}" -- "${item}"
+            else
+                setfacl -n -m "g:${gid}:${perm//x/X}" -- "${item}"
+            fi
+        done < <(find "${path}" \( -type f -o -type d \) -print0)
+    done < "${ACLS}"
+}
+
 wait_for_trust() {
     local _
     for _ in $(seq 1 60); do
@@ -101,12 +127,14 @@ case "${1:-serve}" in
         wait "${winbind_pid}" 2>/dev/null || true
         log "granted share groups and guest reads on existing files"
         ;;
-    acl-existing-live)
+    grant-signed-in-read)
         # A second winbindd on the same state would disturb the serving one,
         # so this runs in the serving container and uses its winbindd.
+        exec 9>/run/samba/grant-signed-in-read.lock
+        flock -n 9 || die "another grant is already running"
         wbinfo -t >/dev/null 2>&1 || die "the serving member has no trusted directory connection"
-        apply_existing_acls
-        log "granted share groups and guest reads on existing files"
+        apply_signed_in_read
+        log "gave Domain Users read on existing files of guest-read shares"
         ;;
     serve)
         [[ -s "${SECRETS}" ]] || die "not joined to the directory; run 'smolofis-admin office-files join'"

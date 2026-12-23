@@ -202,48 +202,69 @@ class MigrationApplyTests(unittest.TestCase):
         self.assertFalse(self.of.CUTOVER.exists())
         self.assertTrue(self.of.PENDING.exists())
 
-    def test_grant_existing_dry_run_changes_nothing(self):
-        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
-        with self.mock.patch.object(self.of.subprocess, 'run') as run:
-            report = self.of.grant_existing(confirm=False)
-        run.assert_not_called()
-        self.assertEqual(report['shares'], ['Office', 'Public'])
-        self.assertFalse(self.of.RENDERED.exists())
+    def replies(self, *outputs):
+        replies = iter([self.mock.Mock(returncode=0, stdout=out, stderr='') for out in outputs])
+        return self.mock.patch.object(self.of.subprocess, 'run', side_effect=lambda *a, **k: next(replies))
 
-    def test_grant_existing_requires_the_serving_member(self):
-        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
-        stopped = self.mock.Mock(returncode=0, stdout='false\n', stderr='')
-        with self.mock.patch.object(self.of.subprocess, 'run', return_value=stopped) as run, \
-                self.assertRaisesRegex(ValueError, 'not running'):
-            self.of.grant_existing(confirm=True)
-        self.assertEqual(run.call_count, 1)
-
-    def run_grant(self, loaded_acls):
-        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
-        replies = iter([self.mock.Mock(returncode=0, stdout='true\n', stderr=''),
-                        self.mock.Mock(returncode=0, stdout=loaded_acls, stderr=''),
-                        self.mock.Mock(returncode=0, stdout='', stderr='')])
-        with self.mock.patch.object(self.of.subprocess, 'run', side_effect=lambda *a, **k: next(replies)) as run:
-            return run, self.of.grant_existing(confirm=True)
-
-    def test_grant_existing_refuses_a_member_started_with_older_acls(self):
-        with self.assertRaisesRegex(ValueError, 'restart'):
-            self.run_grant('# path\tgroup\tpermissions\n/shares/public\t@guest\tr-x\n')
-
-    def test_grant_existing_runs_inside_the_serving_member(self):
-        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
+    def current_acls(self):
         office, plan = self.of.load(self.of.CONFIG)
-        run, report = self.run_grant(render_files(office, plan)['office-files-acl.tsv'])
+        return render_files(office, plan)['office-files-acl.tsv']
+
+    def test_grant_dry_run_checks_the_member_and_changes_nothing(self):
+        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
+        with self.replies('true\n', self.current_acls()) as run:
+            report = self.of.grant_signed_in_read(confirm=False)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(report['shares'], ['Public'])
+        self.assertFalse(report['confirmed'])
+
+    def test_grant_requires_the_serving_member(self):
+        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
+        for confirm in (False, True):
+            with self.replies('false\n') as run, self.assertRaisesRegex(ValueError, 'not running'):
+                self.of.grant_signed_in_read(confirm=confirm)
+            self.assertEqual(run.call_count, 1)
+
+    def test_grant_refuses_a_member_started_with_older_acls(self):
+        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
+        older = '# path\tgroup\tpermissions\n/shares/public\t@guest\tr-x\n'
+        for confirm in (False, True):
+            with self.replies('true\n', older), self.assertRaisesRegex(ValueError, 'restart'):
+                self.of.grant_signed_in_read(confirm=confirm)
+
+    def test_grant_needs_a_guest_read_share(self):
+        self.proposal['shares'] = [share for share in self.proposal['shares'] if not share['guest_read']]
+        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
+        with self.replies() as run, self.assertRaisesRegex(ValueError, 'nothing to grant'):
+            self.of.grant_signed_in_read(confirm=True)
+        run.assert_not_called()
+
+    def test_grant_runs_inside_the_serving_member(self):
+        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
+        with self.replies('true\n', self.current_acls(), '') as run:
+            report = self.of.grant_signed_in_read(confirm=True)
         self.assertEqual(report['state'], 'completed')
         self.assertEqual(run.call_args.args[0],
                          ['docker', 'exec', 'smolofis-office-files', '/usr/local/sbin/office-files-entrypoint',
-                          'acl-existing-live'])
+                          'grant-signed-in-read'])
+
+    def test_grant_timeout_says_it_may_still_be_running(self):
+        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
+        outputs = iter(['true\n', self.current_acls()])
+
+        def run(args, **kwargs):
+            if args[:2] == ['docker', 'exec'] and args[-1] == 'grant-signed-in-read':
+                raise self.of.subprocess.TimeoutExpired(args, 1800)
+            return self.mock.Mock(returncode=0, stdout=next(outputs), stderr='')
+        with self.mock.patch.object(self.of.subprocess, 'run', side_effect=run), \
+                self.assertRaisesRegex(ValueError, 'may still be running'):
+            self.of.grant_signed_in_read(confirm=True)
 
     def test_confirm_is_refused_where_it_means_nothing(self):
         with self.mock.patch('sys.stderr'), self.assertRaises(SystemExit):
             self.of.main(['render', '--confirm'])
         with self.mock.patch('sys.stderr'), self.assertRaises(SystemExit):
-            self.of.main(['grant-existing', '--allow-empty-groups'])
+            self.of.main(['grant-signed-in-read', '--allow-empty-groups'])
 
     def test_cutover_requires_prepare(self):
         with self.assertRaisesRegex(ValueError, 'migrate-prepare'):
