@@ -77,6 +77,8 @@ struct ConsoleTemplate {
     inventory: Option<crate::directory::Inventory>,
     /// How people sign in to the office file service, for People.
     connection: Option<crate::file_service::Connection>,
+    /// Shared folders shows the file service's configuration (`connection`).
+    member_folders: bool,
     shares: crate::shares::Inventory,
     operation_csrf: String,
     runner_restart: bool,
@@ -194,12 +196,25 @@ async fn page(
     }).collect();
     let directory_enabled = management.0 && auth.is_some() && admin.is_some();
     let account_writes = directory_enabled && crate::admin_worker::directory_writes_enabled();
+    let share_controls = directory_enabled && crate::shares::enabled();
+    // The office file service's own configuration: where its folders are and
+    // which groups open them. Shared folders shows it when the console does not
+    // manage folders itself.
+    let connection =
+        if directory_enabled && matches!(page, "home" | "shares" | "people" | "settings") {
+            crate::file_service::connection()
+        } else {
+            None
+        };
+    let member_folders = page == "shares" && !share_controls && connection.is_some();
     let inventory = match (page, directory_enabled, auth.as_deref(), admin.as_deref()) {
         ("people", true, Some(auth), Some(admin)) => auth.directory_inventory(admin).await.ok(),
+        ("shares", true, Some(auth), Some(admin)) if member_folders => {
+            auth.directory_inventory(admin).await.ok()
+        }
         _ => None,
     };
     let directory_unavailable = page == "people" && directory_enabled && inventory.is_none();
-    let share_controls = directory_enabled && crate::shares::enabled();
     let share_writes = page == "shares" && share_controls;
     let shares = if share_writes {
         crate::shares::live_inventory(admin.as_deref().expect("verified administrator").guid())
@@ -220,9 +235,8 @@ async fn page(
         account_writes,
         share_writes,
         share_controls,
-        connection: inventory
-            .as_ref()
-            .and_then(|_| crate::file_service::connection()),
+        connection,
+        member_folders,
         inventory,
         shares,
         runner_restart: page == "services"
@@ -380,6 +394,14 @@ mod tests {
     use super::*;
 
     fn people_page(connection: Option<crate::file_service::Connection>) -> String {
+        console_page("people", connection, true)
+    }
+
+    fn console_page(
+        page: &'static str,
+        connection: Option<crate::file_service::Connection>,
+        directory: bool,
+    ) -> String {
         let account = crate::directory::Account {
             name: "hongtien".into(),
             enabled: true,
@@ -387,6 +409,7 @@ mod tests {
             managed_guid: Some("0123456789abcdef0123456789abcdef".into()),
             memberships: vec!["Office Editors".into()],
         };
+        let member_folders = page == "shares" && connection.is_some();
         ConsoleTemplate {
             signed_in: true,
             backup: None,
@@ -394,20 +417,27 @@ mod tests {
             account_writes: true,
             share_writes: false,
             share_controls: false,
-            inventory: Some(crate::directory::Inventory {
+            inventory: directory.then(|| crate::directory::Inventory {
                 accounts: vec![account],
                 groups: vec!["Office Editors".into()],
-                managed_groups: Vec::new(),
+                managed_groups: ["Office Viewers", "Office Editors", "Public Editors"]
+                    .into_iter()
+                    .map(|name| crate::admin_worker::GroupInput {
+                        guid: "0".repeat(32),
+                        name: name.into(),
+                    })
+                    .collect(),
                 limited: false,
             }),
             connection,
+            member_folders,
             shares: crate::shares::Inventory::Disconnected,
             operation_csrf: "00".into(),
             runner_restart: false,
             smb_restart: false,
             app_restarts: false,
-            page: "people",
-            title: "People",
+            page,
+            title: "Console",
             description: "Who can sign in.",
             hostname: "smolofis".into(),
             phase: "ready",
@@ -430,6 +460,33 @@ mod tests {
         }
         .render()
         .unwrap()
+    }
+
+    #[test]
+    fn shared_folders_tell_the_truth_from_the_file_service() {
+        let html = console_page("shares", Some(crate::file_service::tests::sample()), true);
+        assert!(!html.contains("aren’t connected"));
+        assert!(html.contains("<h2 id=\"folder-1\">Office</h2>"));
+        assert!(html.contains("<dt>Can edit</dt><dd>hongtien</dd>"));
+        assert!(html.contains("<dt>Can view</dt><dd>No one else.</dd>"));
+        assert!(html.contains(
+            "<dt>Without signing in</dt><dd>Anyone on the office network can view.</dd>"
+        ));
+        assert!(html.contains(r"<code>\\192.168.1.17\Public</code>"));
+        assert!(html.contains(r#"href="/console/people""#));
+        // Without the directory the page names the groups instead of guessing.
+        let html = console_page("shares", Some(crate::file_service::tests::sample()), false);
+        assert!(
+            html.contains("Members of Office Editors") && html.contains("Names are unavailable")
+        );
+        // Without the file service's configuration, the old state stays.
+        let html = console_page("shares", None, true);
+        assert!(html.contains("aren’t connected"));
+        let home = console_page("home", Some(crate::file_service::tests::sample()), true);
+        assert!(
+            home.contains("2 folders")
+                && !home.contains("Not connected</span><svg class=\"icon task-arrow\"")
+        );
     }
 
     #[test]

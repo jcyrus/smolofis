@@ -298,7 +298,18 @@ body[data-connection="lost"] .status-on-wallpaper { color: #655024; }
 .connect-list dd { display: grid; grid-template-columns: max-content minmax(0, max-content) max-content minmax(0, max-content); gap: 4px 10px; align-items: baseline; margin: 0; }
 .connect-list dd span { color: var(--muted); font-size: 12px; }
 .connect-list code { user-select: all; }
-.add-person-heading code, .person-connect code { padding: 1px 5px; border-radius: 5px; background: var(--surface-soft); font-size: 12px; overflow-wrap: anywhere; }
+.member-folders { display: grid; gap: 18px; container-type: inline-size; }
+.member-folders-intro { color: var(--muted); max-width: 72ch; }
+.member-folder-list { display: grid; gap: 14px; padding: 0; margin: 0; list-style: none; }
+.member-folder { display: grid; gap: 14px; padding: 20px 22px; border-radius: 12px; background: var(--surface); }
+.member-folder-heading { display: flex; align-items: center; gap: 10px; }
+.member-folder-heading h2 { font-size: 18px; margin: 0; }
+.member-folder-tag { margin-left: auto; color: var(--muted); font-size: 12px; font-weight: 550; }
+.member-folder-access { display: grid; gap: 8px; margin: 0; }
+.member-folder-access > div { display: grid; grid-template-columns: minmax(88px, 140px) minmax(0, 1fr); gap: 4px 16px; }
+.member-folder-access dt { font-size: 13px; font-weight: 600; }
+.member-folder-access dd { margin: 0; }
+.add-person-heading code, .connect-list code, .member-folders-intro code { padding: 1px 5px; border-radius: 5px; background: var(--surface-soft); font-size: 12px; overflow-wrap: anywhere; }
 .person-groups legend { padding: 0; margin-bottom: 4px; }
 .check-row { display: flex; align-items: center; gap: 10px; min-height: 36px; font-size: 14px; cursor: pointer; }
 .check-row input { width: 17px; height: 17px; margin: 0; accent-color: var(--green); }
@@ -341,6 +352,7 @@ body[data-connection="lost"] .status-on-wallpaper { color: #655024; }
   .person-panel { grid-template-columns: minmax(0, 1fr); padding: 18px; }
   .connect-list > div, .connect-list dd { grid-template-columns: max-content minmax(0, 1fr); }
   .connect-list > div { gap: 4px; grid-template-columns: minmax(0, 1fr); }
+  .member-folder-access > div { gap: 2px; grid-template-columns: minmax(0, 1fr); }
   .add-person form { grid-template-columns: minmax(0, 1fr); }
 }
 @container (max-width: 420px) {

@@ -180,6 +180,12 @@ only this appliance uses.
       restriction proven in M4. Deferred on 2026-12-22 until staff need to
       create new shared folders from the console: Office and Public access is
       managed through People group membership after cutover.
+- [x] Until then, Shared Folders shows the member's own configuration
+      (`/etc/smolofis/office-files/connection.json`, rendered on every member
+      start): each folder, the people who can edit or view it by name, guest
+      reads, and the Windows and macOS addresses, with a link to People for
+      changes. It applies whenever the console does not manage folders
+      (`SMOLOFIS_SHARE_WRITES` and standalone Office mode are off).
 - [x] Cutover hands the console over: it removes the `office-permissions`
       marker, writes `/etc/smolofis/office-groups.json` so People shows
       per-person Office access, and restarts the worker and console. Rollback

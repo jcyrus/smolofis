@@ -15,6 +15,23 @@ pub struct Connection {
 
 pub struct Share {
     pub name: String,
+    /// Members can open the folder and read it.
+    pub read_group: Option<String>,
+    /// Members can open the folder, read it and change it.
+    pub write_group: Option<String>,
+    /// Anyone on an allowed network reads it without signing in, and every
+    /// directory account reads it after signing in.
+    pub guest_read: bool,
+}
+
+/// Who opens a shared folder, for the Shared folders page.
+pub struct FolderAccess<'a> {
+    pub share: &'a Share,
+    /// Enabled people who can edit, by name; `None` when the directory could
+    /// not be read, so the page names the group instead of guessing.
+    pub editors: Option<Vec<&'a str>>,
+    /// Enabled people who can view but not edit.
+    pub viewers: Option<Vec<&'a str>>,
 }
 
 impl Connection {
@@ -31,6 +48,62 @@ impl Connection {
 
     pub fn mac_address(&self, share: &Share) -> String {
         format!("smb://{}/{}", self.address, share.name)
+    }
+
+    /// Each share with the enabled people who edit or view it. Names are
+    /// given only when they are complete: the directory returned its whole
+    /// list, and the group is one the console approved (the directory reports
+    /// memberships of approved groups only). Otherwise the page names the group.
+    pub fn folders<'a>(
+        &'a self,
+        inventory: Option<&'a crate::directory::Inventory>,
+    ) -> Vec<FolderAccess<'a>> {
+        let inventory = inventory.filter(|inventory| !inventory.limited);
+        let mut people: Vec<&crate::directory::Account> = inventory
+            .map(|inventory| {
+                inventory
+                    .accounts
+                    .iter()
+                    .filter(|account| account.enabled)
+                    .collect()
+            })
+            .unwrap_or_default();
+        people.sort_by(|a, b| a.name.cmp(&b.name));
+        let approved = |group: &str| {
+            inventory.is_some_and(|inventory| {
+                inventory
+                    .managed_groups
+                    .iter()
+                    .any(|managed| managed.name.eq_ignore_ascii_case(group))
+            })
+        };
+        let in_group = |account: &crate::directory::Account, group: &Option<String>| {
+            group.as_deref().is_some_and(|group| {
+                account
+                    .memberships
+                    .iter()
+                    .any(|member_of| member_of.eq_ignore_ascii_case(group))
+            })
+        };
+        let names = |group: &Option<String>, skip: &Option<String>| -> Option<Vec<&'a str>> {
+            let known =
+                group.as_deref().is_some_and(approved) && skip.as_deref().is_none_or(approved);
+            known.then(|| {
+                people
+                    .iter()
+                    .filter(|account| in_group(account, group) && !in_group(account, skip))
+                    .map(|account| account.name.as_str())
+                    .collect()
+            })
+        };
+        self.shares
+            .iter()
+            .map(|share| FolderAccess {
+                share,
+                editors: names(&share.write_group, &None),
+                viewers: names(&share.read_group, &share.write_group),
+            })
+            .collect()
     }
 }
 
@@ -75,8 +148,7 @@ fn parse(bytes: &[u8]) -> Option<Connection> {
         name: String,
         read_group: Option<String>,
         write_group: Option<String>,
-        #[serde(rename = "guest_read")]
-        _guest_read: bool,
+        guest_read: bool,
     }
     // The same rules office_files.py applies before it renders the file.
     let domain_ok = |name: &str| {
@@ -116,7 +188,12 @@ fn parse(bytes: &[u8]) -> Option<Connection> {
         shares: raw
             .shares
             .into_iter()
-            .map(|share| Share { name: share.name })
+            .map(|share| Share {
+                name: share.name,
+                read_group: share.read_group,
+                write_group: share.write_group,
+                guest_read: share.guest_read,
+            })
             .collect(),
     })
 }
@@ -150,6 +227,8 @@ pub(crate) mod tests {
         );
         assert_eq!(connection.mac_address(public), "smb://192.168.1.17/Public");
         assert_eq!(connection.shares[0].name, "Office");
+        assert!(public.guest_read && public.read_group.is_none());
+        assert_eq!(public.write_group.as_deref(), Some("Public Editors"));
     }
 
     #[test]
@@ -169,5 +248,83 @@ pub(crate) mod tests {
             br#"{"version":1,"domain":"SMOLOFIS","address":"192.168.1.17","shares":[]}"#
         )
         .is_none());
+    }
+
+    fn account(name: &str, enabled: bool, groups: &[&str]) -> crate::directory::Account {
+        crate::directory::Account {
+            name: name.into(),
+            enabled,
+            staff: true,
+            managed_guid: None,
+            memberships: groups.iter().map(|group| group.to_string()).collect(),
+        }
+    }
+
+    fn group(name: &str) -> crate::admin_worker::GroupInput {
+        crate::admin_worker::GroupInput {
+            guid: "0".repeat(32),
+            name: name.into(),
+        }
+    }
+
+    fn inventory(accounts: Vec<crate::directory::Account>) -> crate::directory::Inventory {
+        crate::directory::Inventory {
+            accounts,
+            groups: Vec::new(),
+            managed_groups: ["Office Viewers", "office editors", "Public Editors"]
+                .into_iter()
+                .map(group)
+                .collect(),
+            limited: false,
+        }
+    }
+
+    #[test]
+    fn folders_name_enabled_editors_and_viewers() {
+        let connection = sample();
+        let mut outside = account("console-admin", true, &["Office Editors"]);
+        outside.staff = false;
+        let inventory = inventory(vec![
+            account("nguyenthuan", true, &["office editors"]),
+            account("cyrus", true, &["Office Editors", "Public Editors"]),
+            account("rita", true, &["Office Viewers"]),
+            account("both", true, &["Office Viewers", "Office Editors"]),
+            account("gone", false, &["Office Editors"]),
+            outside,
+        ]);
+        let folders = connection.folders(Some(&inventory));
+        assert_eq!(folders[0].share.name, "Office");
+        // Accounts made outside the console count; group case does not matter.
+        assert_eq!(
+            folders[0].editors.as_deref(),
+            Some(&["both", "console-admin", "cyrus", "nguyenthuan"][..])
+        );
+        assert_eq!(folders[0].viewers.as_deref(), Some(&["rita"][..]));
+        assert_eq!(folders[1].editors.as_deref(), Some(&["cyrus"][..]));
+        assert_eq!(folders[1].viewers, None);
+        // Without the directory, names are unknown rather than empty.
+        assert!(connection
+            .folders(None)
+            .iter()
+            .all(|folder| folder.editors.is_none()));
+    }
+
+    #[test]
+    fn folders_name_no_one_unless_the_list_is_complete() {
+        let connection = sample();
+        let mut partial = inventory(vec![account("cyrus", true, &["Office Editors"])]);
+        partial.limited = true;
+        assert!(connection
+            .folders(Some(&partial))
+            .iter()
+            .all(|folder| folder.editors.is_none() && folder.viewers.is_none()));
+        // The directory reports memberships of approved groups only.
+        let mut unapproved = inventory(vec![account("cyrus", true, &["Public Editors"])]);
+        unapproved
+            .managed_groups
+            .retain(|group| group.name != "Public Editors");
+        let folders = connection.folders(Some(&unapproved));
+        assert_eq!(folders[1].editors, None);
+        assert_eq!(folders[0].editors.as_deref(), Some(&[][..]));
     }
 }

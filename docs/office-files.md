@@ -86,7 +86,7 @@ The directory domain, host and address come from
 `/etc/smolofis/directory-plan.json`. `render` writes `smb.conf`, the share
 ACL list, resolver, Kerberos and hosts files to `/etc/smolofis/office-files/`,
 and `connection.json`: the address, the domain for user names and the shares,
-which the console's People page shows. The service renders on every start.
+which the console's People and Shared folders pages show. The service renders on every start.
 Samba's state, including the machine account secret, is kept in
 `/var/lib/smolofis/office-files/` on the data partition.
 
