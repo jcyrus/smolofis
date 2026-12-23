@@ -249,6 +249,9 @@ def render(config=CONFIG):
     office, plan = load(config)
     for name, text in render_files(office, plan).items():
         write_atomic(RENDERED / name, text)
+    # The console reads connection.json as its own user; mkdir's mode is cut by
+    # the umask, so a strict one would hide the folder from it.
+    RENDERED.chmod(0o755)
     for folder in ('samba', 'cache'):
         (STATE / folder).mkdir(mode=0o700, parents=True, exist_ok=True)
     return office, plan

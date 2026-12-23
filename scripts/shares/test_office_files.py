@@ -260,6 +260,17 @@ class MigrationApplyTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, 'may still be running'):
             self.of.grant_signed_in_read(confirm=True)
 
+    def test_render_leaves_the_folder_readable_under_a_strict_umask(self):
+        import os
+        self.of.CONFIG.write_text(__import__('json').dumps(self.proposal))
+        previous = os.umask(0o077)
+        try:
+            self.of.render(self.of.CONFIG)
+        finally:
+            os.umask(previous)
+        self.assertEqual(self.of.RENDERED.stat().st_mode & 0o777, 0o755)
+        self.assertEqual((self.of.RENDERED / 'connection.json').stat().st_mode & 0o777, 0o644)
+
     def test_confirm_is_refused_where_it_means_nothing(self):
         with self.mock.patch('sys.stderr'), self.assertRaises(SystemExit):
             self.of.main(['render', '--confirm'])

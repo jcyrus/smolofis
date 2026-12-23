@@ -38,8 +38,14 @@ impl Connection {
 /// the file is not trustworthy.
 pub fn connection() -> Option<Connection> {
     let path = std::path::Path::new(CONNECTION);
-    if std::fs::symlink_metadata(path).is_err() {
-        return None;
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            // Usually a folder the console's user cannot enter.
+            tracing::warn!(path = CONNECTION, %error, "cannot read the office file service connection details");
+            return None;
+        }
+        Ok(_) => {}
     }
     let parsed = crate::enrollment::read_configuration(path)
         .ok()

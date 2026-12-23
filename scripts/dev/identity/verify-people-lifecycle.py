@@ -1029,7 +1029,10 @@ def prepare(tls):
                                              'writer': guid(entry(db, EDITORS))}))
         OFFICE_GROUPS.chmod(0o644)
         connection_folder_created = not CONNECTION.parent.exists()
-        CONNECTION.parent.mkdir(mode=0o755, exist_ok=True)
+        CONNECTION.parent.mkdir(exist_ok=True)
+        if connection_folder_created:
+            # This script runs under umask 077; the console's own user must enter the folder.
+            CONNECTION.parent.chmod(0o755)
         CONNECTION.write_text(json.dumps({'version': 1, 'domain': 'SMOLOFIS', 'address': '192.0.2.17', 'shares': [
             {'name': 'Office', 'read_group': OFFICE_GROUP, 'write_group': EDITORS, 'guest_read': False},
             {'name': 'Public', 'read_group': None, 'write_group': 'Public Editors', 'guest_read': True}]}))
