@@ -146,7 +146,7 @@ services:
       retries: 10
 
   coolify-redis:
-    image: redis:7.4.12-alpine
+    image: redis:8.12.2-alpine
     container_name: smolofis-coolify-redis
     restart: unless-stopped
     command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
