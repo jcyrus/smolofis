@@ -111,12 +111,20 @@ class DomainHelperTest(unittest.TestCase):
         self.assertIn('Host(`git.office.example.com`)', acme_yaml)
         self.assertIn('Host(`coolify.office.example.com`) && PathPrefix(`/app`)', acme_yaml)
         self.assertIn('Host(`coolify.office.example.com`) && PathPrefix(`/terminal/ws`)', acme_yaml)
+        self.assertIn('certResolver: letsencrypt', acme_yaml)
+        self.assertIn('main: office.example.com', acme_yaml)
+        self.assertIn('- "*.office.example.com"', acme_yaml)
+        self.assertIn('defaultGeneratedCert:', acme_yaml)
+        self.assertNotIn('tls: {}', acme_yaml)
         self.assertNotIn('smolofis-domain-trust-http:', acme_yaml)
 
         web_ca_cfg = self.domain.validate_config(sample_config(tls={'mode': 'web-ca'}))
         web_ca_yaml = self.domain.render_traefik_dynamic(web_ca_cfg)
         self.assertIn('smolofis-domain-trust-http:', web_ca_yaml)
         self.assertIn('PathPrefix(`/trust`)', web_ca_yaml)
+        self.assertIn('tls: {}', web_ca_yaml)
+        self.assertNotIn('certResolver: letsencrypt', web_ca_yaml)
+        self.assertNotIn('defaultGeneratedCert:', web_ca_yaml)
 
     def test_dnsmasq_rendering_with_and_without_directory(self):
         cfg = self.domain.validate_config(sample_config())

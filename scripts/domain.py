@@ -278,8 +278,33 @@ def render_traefik_dynamic(cfg):
     console_host = cfg['services']['console']
     gitea_host = cfg['services']['gitea']
     coolify_host = cfg['services']['coolify']
+    base_domain = cfg['base_domain']
     source_ranges = list(cfg['lan_cidrs']) + ['127.0.0.1/32', '::1/128', '172.16.0.0/12']
     range_lines = '\n'.join(f'          - {cidr}' for cidr in source_ranges)
+
+    if cfg['tls']['mode'] == 'acme-dns':
+        router_tls = (
+            '      tls:\n'
+            '        certResolver: letsencrypt\n'
+            '        domains:\n'
+            f'          - main: {base_domain}\n'
+            '            sans:\n'
+            f'              - "*.{base_domain}"\n'
+        )
+        default_tls_block = (
+            'tls:\n'
+            '  stores:\n'
+            '    default:\n'
+            '      defaultGeneratedCert:\n'
+            '        resolver: letsencrypt\n'
+            '        domain:\n'
+            f'          main: {base_domain}\n'
+            '          sans:\n'
+            f'            - "*.{base_domain}"\n'
+        )
+    else:
+        router_tls = '      tls: {}\n'
+        default_tls_block = ''
 
     trust_router = ''
     if cfg['tls']['mode'] == 'web-ca':
@@ -311,7 +336,7 @@ def render_traefik_dynamic(cfg):
         f'      rule: Host(`{console_host}`)\n'
         '      priority: 10\n'
         '      service: smolofis-domain-console\n'
-        '      tls: {}\n'
+        f'{router_tls}'
         '    smolofis-domain-console-http:\n'
         '      entryPoints:\n'
         '        - http\n'
@@ -327,7 +352,7 @@ def render_traefik_dynamic(cfg):
         f'      rule: Host(`{gitea_host}`)\n'
         '      priority: 10\n'
         '      service: smolofis-domain-gitea\n'
-        '      tls: {}\n'
+        f'{router_tls}'
         '    smolofis-domain-gitea-http:\n'
         '      entryPoints:\n'
         '        - http\n'
@@ -342,21 +367,21 @@ def render_traefik_dynamic(cfg):
         f'      rule: Host(`{coolify_host}`) && PathPrefix(`/app`)\n'
         '      priority: 20\n'
         '      service: smolofis-domain-coolify-ws\n'
-        '      tls: {}\n'
+        f'{router_tls}'
         '    smolofis-domain-coolify-terminal:\n'
         '      entryPoints:\n'
         '        - https\n'
         f'      rule: Host(`{coolify_host}`) && PathPrefix(`/terminal/ws`)\n'
         '      priority: 20\n'
         '      service: smolofis-domain-coolify-terminal\n'
-        '      tls: {}\n'
+        f'{router_tls}'
         '    smolofis-domain-coolify:\n'
         '      entryPoints:\n'
         '        - https\n'
         f'      rule: Host(`{coolify_host}`)\n'
         '      priority: 10\n'
         '      service: smolofis-domain-coolify\n'
-        '      tls: {}\n'
+        f'{router_tls}'
         '    smolofis-domain-coolify-http:\n'
         '      entryPoints:\n'
         '        - http\n'
@@ -386,6 +411,7 @@ def render_traefik_dynamic(cfg):
         '      loadBalancer:\n'
         '        servers:\n'
         '          - url: http://host.docker.internal:8000\n'
+        f'{default_tls_block}'
     )
 
 
