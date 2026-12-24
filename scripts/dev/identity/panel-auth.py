@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Synthetic panel authentication acceptance inside the isolated directory lab."""
+import contextlib
 import http.cookiejar
 import json
 import os
@@ -18,6 +19,7 @@ BASE = 'DC=lab,DC=smolofis,DC=test'
 GROUP = f'CN=Console-Administrators,CN=Users,{BASE}'
 NESTED = f'CN=Console-Operators,CN=Users,{BASE}'
 ADMIN = f'CN=panel-admin,CN=Users,{BASE}'
+STAFF_GROUP = f'CN=Office-Staff,CN=Users,{BASE}'
 
 
 def command(*args, data=None):
@@ -49,6 +51,18 @@ def prepare():
     if 'panel-admin' not in members:
         command('samba-tool', 'group', 'addmembers', 'Console-Administrators', 'panel-admin')
     command('samba-tool', 'user', 'enable', 'panel-admin')
+    if subprocess.run(['samba-tool', 'group', 'show', 'Office-Staff'], capture_output=True).returncode:
+        command('samba-tool', 'group', 'add', 'Office-Staff')
+    if subprocess.run(['samba-tool', 'group', 'show', 'Office-Folders'], capture_output=True).returncode:
+        command('samba-tool', 'group', 'add', 'Office-Folders')
+        command('samba-tool', 'group', 'addmembers', 'Office-Folders', 'Office-Staff')
+    # A new account each run: its password was set just now, as in real onboarding.
+    subprocess.run(['samba-tool', 'user', 'delete', 'panel-staff'], capture_output=True)
+    staff = 'Lab9!' + secrets.token_hex(18)
+    command('samba-tool', 'user', 'create', 'panel-staff', staff)
+    command('samba-tool', 'group', 'addmembers', 'Office-Staff', 'panel-staff')
+    (LAB / 'panel-staff-password').write_text(staff)
+    (LAB / 'panel-staff-password').chmod(0o600)
     root_password = json.loads((LAB / 'passwords.json').read_text())['Administrator']
     (LAB / 'panel-root-password').write_text(root_password)
     (LAB / 'panel-root-password').chmod(0o600)
@@ -316,15 +330,122 @@ def enrollment():
     print(json.dumps({'checks': checks, 'scope': 'root local commands and unprivileged panel in isolated Samba container'}), flush=True)
 
 
+def staff():
+    password = (LAB / 'panel-staff-password').read_text()
+    replacement = 'Lab8!' + secrets.token_hex(18)
+    outsider = json.loads((LAB / 'panel-passwords.json').read_text())['panel-nonadmin']
+    config = json.loads((LAB / 'panel-auth.json').read_text())
+    config['directory']['member_group_dn'] = STAFF_GROUP
+    path = Path('/tmp/panel-staff.json')
+    path.write_text(json.dumps(config))
+    path.chmod(0o644)
+    connection = Path('/etc/smolofis/office-files/connection.json')
+    connection.parent.mkdir(mode=0o755, parents=True)
+    connection.write_text(json.dumps({'version': 1, 'domain': 'LAB', 'address': '192.0.2.17', 'shares': [
+        {'name': 'Direct', 'read_group': 'Office-Staff', 'write_group': None, 'guest_read': False},
+        {'name': 'Nested', 'read_group': None, 'write_group': 'Office-Folders', 'guest_read': False},
+        {'name': 'Closed', 'read_group': None, 'write_group': 'Console-Administrators', 'guest_read': False}]}))
+    connection.chmod(0o644)
+    checks = []
+
+    def passed(message):
+        checks.append(message)
+        print('PASS: ' + message, flush=True)
+
+    @contextlib.contextmanager
+    def panel(config_path=path):
+        # A new process per step also resets the in-memory attempt limits.
+        process = start(config_path)
+        try:
+            yield lambda: Browser(config['origin'])
+        finally:
+            process.terminate()
+            process.wait(timeout=5)
+
+    def change(browser, current, new):
+        page = browser.request('/me')[1]
+        csrf = re.search(r'name="csrf" value="([a-f0-9]+)"', page).group(1)
+        return browser.request('/me/password', {'csrf': csrf, 'current': current, 'new': new, 'confirm': new})[:2]
+
+    def minimum_age(value):
+        modify(BASE, 'minPwdAge', value)
+
+    with panel('/lab/panel-auth.json') as browser:
+        assert browser().login('panel-staff', password) == 401
+    passed('staff cannot sign in while no staff group is configured')
+
+    machine = Path('/etc/machine-id')
+    machine.write_text(secrets.token_hex(16) + '\n')
+    machine.chmod(0o644)
+    runtime = Path('/run/smolofis-panel-staff')
+    runtime.mkdir(mode=0o755)
+    state = runtime / 'state.json'
+    trusted = runtime / 'auth.json'
+    trusted.write_text(path.read_text())
+    trusted.chmod(0o644)
+    enroll = ['/panel/smolofis-panel', '--auth-enroll', str(trusted), str(state)]
+    assert subprocess.run([*enroll, 'panel-staff'], input=password, text=True, capture_output=True, timeout=10).returncode
+    assert not state.exists()
+    passed('a staff account cannot enroll the device')
+
+    minimum_age('-864000000000')
+    try:
+        with panel() as browser:
+            person = browser()
+            assert browser().login('panel-nonadmin', outsider) == 401
+            assert person.login('panel-staff', password) == 303
+            assert person.request('/console')[0] == person.request('/api/state')[0] == 403
+            assert person.request('/')[2]['Location'] == '/me'
+            status, page, _ = person.request('/me')
+            assert status == 200 and 'panel-staff' in page
+            assert 'at least 7 characters' in page and 'at least three of these' in page
+            assert re.search(r'>Direct</h3><span[^>]*>View only<', page)
+            assert re.search(r'>Nested</h3><span[^>]*>Can edit<', page)
+            assert 'smb://192.0.2.17/Nested' in page and 'Closed' not in page
+            passed('/me lists folders from direct and nested groups, and no others')
+            passed('staff reach /me, which shows the directory rules, and nothing else')
+            assert 'You can change it in about 24 hours' in page
+            status, page = change(person, password, replacement)
+            assert status == 422 and 'accept that password' in page
+            passed('the default minimum password age refuses a same-day change, and /me says so')
+        minimum_age('0')
+        with panel() as browser:
+            person, elsewhere = browser(), browser()
+            assert person.login('panel-staff', password) == elsewhere.login('panel-staff', password) == 303
+            assert 'You can change it in about' not in person.request('/me')[1]
+            status, page = change(person, 'Wrong9!' + secrets.token_hex(8), replacement)
+            assert status == 422 and 'current password isn' in page
+            status, page = change(person, password, 'short')
+            assert status == 422 and 'accept that password' in page
+            status, page = change(person, password, replacement)
+            assert status == 200 and 'Reconnect your shared folders' in page, status
+            assert person.request('/me')[0] == 200 and elsewhere.request('/me')[0] == 303
+            passed('a self-service change needs the current password, follows the rules and ends other sessions')
+        with panel() as browser:
+            assert browser().login('panel-staff', password) == 401
+            assert browser().login('panel-staff', replacement) == 303
+            passed('the old password is refused and the new one signs in')
+            person = browser()
+            assert person.login('panel-staff', replacement) == 303
+            modify(STAFF_GROUP, 'member', f'CN=panel-staff,CN=Users,{BASE}', 'delete')
+            assert person.request('/me')[0] == 303
+            passed('removal from the staff group ends the session')
+    finally:
+        minimum_age('-864000000000')
+    print(json.dumps({'checks': checks, 'scope': 'isolated Samba container; not VM or production acceptance'}), flush=True)
+
+
 if __name__ == '__main__':
     if sys.argv[1:] == ['prepare']:
         prepare()
     elif sys.argv[1:] == ['verify']:
         verify()
+    elif sys.argv[1:] == ['staff']:
+        staff()
     elif sys.argv[1:] == ['enrollment']:
         enrollment()
     elif sys.argv[1:] == ['private-https']:
         import runpy
         runpy.run_path('/usr/local/bin/lab-private-https', run_name='__main__')
     else:
-        raise SystemExit('usage: panel-auth.py prepare|verify|enrollment|private-https')
+        raise SystemExit('usage: panel-auth.py prepare|verify|staff|enrollment|private-https')

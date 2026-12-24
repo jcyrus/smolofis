@@ -38,7 +38,10 @@ Two TLS modes are supported:
   `office.example.com` and `*.office.example.com`. No inbound ports are opened,
   internal app hostnames stay out of Certificate Transparency logs, and browsers,
   phones, `git`, `curl`, Python, Node.js, and containers trust certificates
-  automatically without installing a root CA.
+  automatically without installing a root CA. Let's Encrypt does not cover
+  private IP addresses: to open the console at `https://192.168.10.20`, also
+  set up the [device web CA](admin-private-access.md#device-web-ca). Both work
+  side by side.
 - **`web-ca` (offline / air-gapped):** Uses the appliance's own CA
   (`scripts/web_ca.py`). Devices must install the CA certificate from
   `http://office.example.com/trust`.
@@ -92,6 +95,14 @@ Notes:
   networks). Tailscale's CGNAT range (`100.64.0.0/10`) is rejected; remote
   administrators continue using Tailscale Serve (`https://<node>.<tailnet>.ts.net`),
   which connects directly to `127.0.0.1:8091` and bypasses Traefik.
+- `gitea_cookie_secure` (optional, default `true`) controls the `Secure` flag
+  on Gitea's cookies. Browsers drop those cookies over plain HTTP, so while it
+  is `true`, signing in to Gitea works only at `https://git.office.example.com`
+  and not at `http://192.168.10.20:3000`. Set it to `false` only until your LAN
+  DNS resolves the domain: Gitea passwords and sessions then cross the LAN
+  unencrypted when people use the address. Images from before this setting
+  refuse the file, and refuse to boot the stack with it, so remove the line
+  before rolling back to one.
 - Set `dns.mode` to `"external"` if your router, Pi-hole, or AdGuard already
   serves wildcard DNS records for `office.example.com`.
 

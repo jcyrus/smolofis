@@ -1,6 +1,6 @@
-//! Directory sessions with per-request administrator verification.
+//! Directory sessions with per-request role verification.
 use crate::{
-    directory::{AdDirectory, Directory, DirectoryConfig, Identity},
+    directory::{AdDirectory, Directory, DirectoryConfig, Identity, PasswordError, Profile, Role},
     system::AppState,
 };
 use anyhow::Context;
@@ -29,6 +29,8 @@ const LOGIN_COOKIE: &str = "smolofis_login";
 const IDLE: Duration = Duration::from_secs(1800);
 const ABSOLUTE: Duration = Duration::from_secs(28800);
 const DIRECTORY_TIMEOUT: Duration = Duration::from_secs(5);
+/// A password change makes two connections, so it gets longer than a check.
+const PASSWORD_TIMEOUT: Duration = Duration::from_secs(10);
 const CAPACITY: usize = 256;
 
 const MAX_ORIGINS: usize = 8;
@@ -73,6 +75,8 @@ pub(crate) fn configured_origins(
 struct Session {
     generation: Option<String>,
     identity: Identity,
+    /// The name typed at sign-in: the key of the shared attempt limit.
+    username: String,
     csrf: String,
     created: Instant,
     last_used: Instant,
@@ -94,6 +98,31 @@ impl VerifiedAdmin {
             .map(|byte| format!("{byte:02x}"))
             .collect()
     }
+}
+
+/// Any signed-in person, administrator or staff, acting on their own account.
+#[derive(Clone)]
+pub(crate) struct SignedIn {
+    identity: Identity,
+    username: String,
+    csrf: String,
+    generation: Option<String>,
+    session: [u8; 32],
+    role: Role,
+}
+impl SignedIn {
+    pub(crate) fn csrf(&self) -> &str {
+        &self.csrf
+    }
+    pub(crate) fn is_admin(&self) -> bool {
+        self.role == Role::Admin
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PasswordFailure {
+    Throttled,
+    Directory(PasswordError),
 }
 
 struct Attempt {
@@ -296,7 +325,7 @@ impl Auth {
         attempt.count <= 5
     }
 
-    async fn session(&self, headers: &HeaderMap) -> Result<(String, Session), StatusCode> {
+    async fn session(&self, headers: &HeaderMap) -> Result<([u8; 32], Session, Role), StatusCode> {
         let generation = self.generation()?;
         let token = cookie(headers, SESSION_COOKIE).ok_or(StatusCode::UNAUTHORIZED)?;
         let digest = key(&token);
@@ -326,19 +355,19 @@ impl Auth {
             .slots
             .try_acquire()
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        match tokio::time::timeout(
+        let role = match tokio::time::timeout(
             DIRECTORY_TIMEOUT,
             self.directory.authorized(&session.identity),
         )
         .await
         {
-            Ok(Ok(true)) => (),
-            Ok(Ok(false)) => {
+            Ok(Ok(Some(role))) => role,
+            Ok(Ok(None)) => {
                 self.revoke_sessions(&session.identity)?;
                 return Err(StatusCode::UNAUTHORIZED);
             }
             _ => return Err(StatusCode::SERVICE_UNAVAILABLE),
-        }
+        };
         if self.generation()? != generation {
             return Err(StatusCode::UNAUTHORIZED);
         }
@@ -352,21 +381,29 @@ impl Auth {
             return Err(StatusCode::UNAUTHORIZED);
         }
         current.last_used = Instant::now();
-        Ok((token, session))
+        Ok((digest, session, role))
     }
 
     pub(crate) fn revoke_sessions(&self, identity: &Identity) -> Result<(), StatusCode> {
+        self.revoke_sessions_except(identity, None)
+    }
+
+    fn revoke_sessions_except(
+        &self,
+        identity: &Identity,
+        keep: Option<&[u8; 32]>,
+    ) -> Result<(), StatusCode> {
         let removed = {
             let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
             store.last_revocation = Some(Instant::now());
             let previous = store.sessions.len();
             store
                 .sessions
-                .retain(|_, session| &session.identity != identity);
+                .retain(|key, session| &session.identity != identity || Some(key) == keep);
             previous != store.sessions.len()
         };
         if removed {
-            tracing::info!(event = "session_revoked", "administrator sessions revoked");
+            tracing::info!(event = "session_revoked", "sessions revoked");
             self.record(crate::audit::Event::SessionRevoked, Some(identity))?;
         }
         Ok(())
@@ -438,7 +475,10 @@ pub async fn verify_first_admin(
     )
     .await
     .map_err(|_| anyhow::anyhow!("directory verification timed out"))?
-    .map_err(|_| anyhow::anyhow!("directory administrator verification failed"))
+    .ok()
+    // Staff can sign in too, but only an administrator may enroll the device.
+    .and_then(|(identity, role)| (role == Role::Admin).then_some(identity))
+    .context("directory administrator verification failed")
 }
 
 impl Auth {
@@ -462,13 +502,84 @@ impl Auth {
         admin: &VerifiedAdmin,
         csrf: &str,
     ) -> Result<(), StatusCode> {
-        if !self.same_origin(headers) || !valid_token(csrf) || admin.csrf != csrf {
+        self.authorize_form(headers, &admin.csrf, &admin.generation, csrf)
+    }
+
+    /// The same checks for a person changing their own account.
+    pub(crate) fn authorize_self(
+        &self,
+        headers: &HeaderMap,
+        person: &SignedIn,
+        csrf: &str,
+    ) -> Result<(), StatusCode> {
+        self.authorize_form(headers, &person.csrf, &person.generation, csrf)
+    }
+
+    fn authorize_form(
+        &self,
+        headers: &HeaderMap,
+        expected: &str,
+        generation: &Option<String>,
+        csrf: &str,
+    ) -> Result<(), StatusCode> {
+        if !self.same_origin(headers) || !valid_token(csrf) || expected != csrf {
             return Err(StatusCode::FORBIDDEN);
         }
-        if self.generation()? != admin.generation {
+        if &self.generation()? != generation {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
         Ok(())
+    }
+
+    pub(crate) async fn profile(&self, person: &SignedIn) -> Result<Profile, ()> {
+        let _slot = self.slots.try_acquire().map_err(|_| ())?;
+        tokio::time::timeout(DIRECTORY_TIMEOUT, self.directory.profile(&person.identity))
+            .await
+            .map_err(|_| ())?
+    }
+
+    /// Change the person's own password with their current one, then end their
+    /// other sessions. Attempts share the sign-in limit, so a stolen session
+    /// gives no extra guesses at the password.
+    pub(crate) async fn change_password(
+        &self,
+        person: &SignedIn,
+        current: &str,
+        new: &str,
+    ) -> Result<(), PasswordFailure> {
+        if !self.allow_attempt(&person.username) {
+            return Err(PasswordFailure::Throttled);
+        }
+        let _slot = self
+            .slots
+            .try_acquire()
+            .map_err(|_| PasswordFailure::Directory(PasswordError::Unavailable))?;
+        let result = tokio::time::timeout(
+            PASSWORD_TIMEOUT,
+            self.directory
+                .change_password(&person.identity, current, new),
+        )
+        .await
+        .unwrap_or(Err(PasswordError::Unknown));
+        if matches!(result, Ok(()) | Err(PasswordError::Unknown)) {
+            // The password may have changed, so sessions opened with the old one end.
+            let revoked = self.revoke_sessions_except(&person.identity, Some(&person.session));
+            let recorded = match result {
+                Ok(()) => self.record(crate::audit::Event::PasswordChanged, Some(&person.identity)),
+                Err(_) => Ok(()),
+            };
+            if revoked.and(recorded).is_err() {
+                // The change cannot be undone, so report it truthfully anyway.
+                tracing::error!("a password change could not be written to the audit log");
+            }
+        }
+        if result.is_ok() {
+            tracing::info!(
+                event = "password_changed",
+                "a person changed their password"
+            );
+        }
+        result.map_err(PasswordFailure::Directory)
     }
 }
 
@@ -478,6 +589,12 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/auth/account", get(account))
         .route("/auth/logout", post(logout))
         .layer(DefaultBodyLimit::max(8192))
+}
+
+/// The only protected paths staff may open. Everything else needs an
+/// administrator, so a route added later is closed to staff by default.
+fn member_path(path: &str) -> bool {
+    matches!(path, "/me" | "/me/" | "/me/password" | "/auth/account")
 }
 
 pub async fn guard(
@@ -502,11 +619,31 @@ pub async fn guard(
         next.run(request).await
     } else {
         match auth.session(request.headers()).await {
-            Ok((_, session)) => {
-                request.extensions_mut().insert(VerifiedAdmin { identity: session.identity,
-                    csrf: session.csrf, generation: session.generation });
+            Ok((_, _, Role::Member)) if path == "/" && request.method() == Method::GET => {
+                Redirect::to("/me").into_response()
+            }
+            Ok((_, _, Role::Member)) if !member_path(path) => {
+                (StatusCode::FORBIDDEN, "Only office administrators can open this page.")
+                    .into_response()
+            }
+            Ok((key, session, role)) => {
+                if role == Role::Admin {
+                    request.extensions_mut().insert(VerifiedAdmin {
+                        identity: session.identity.clone(),
+                        csrf: session.csrf.clone(),
+                        generation: session.generation.clone(),
+                    });
+                }
+                request.extensions_mut().insert(SignedIn {
+                    identity: session.identity,
+                    username: session.username,
+                    csrf: session.csrf,
+                    generation: session.generation,
+                    session: key,
+                    role,
+                });
                 next.run(request).await
-            },
+            }
             Err(StatusCode::UNAUTHORIZED)
                 if request.method() == Method::GET && !path.starts_with("/api/") =>
             {
@@ -515,9 +652,9 @@ pub async fn guard(
             Err(status) => (
                 status,
                 if status == StatusCode::SERVICE_UNAVAILABLE {
-                    "Administrator verification is unavailable or locked locally. Contact your appliance operator."
+                    "Account verification is unavailable or locked locally. Contact your appliance operator."
                 } else {
-                    "Administrator sign-in required."
+                    "Sign-in required."
                 },
             )
                 .into_response(),
@@ -537,9 +674,10 @@ pub async fn guard(
 struct AuthTemplate<'a> {
     csrf: &'a str,
     error: &'a str,
-    account: bool,
+    /// The signed-in person's role on the session page; `None` on the sign-in page.
+    account: Option<Role>,
 }
-fn form(csrf: &str, error: &str, account: bool, status: StatusCode) -> Response {
+fn form(csrf: &str, error: &str, account: Option<Role>, status: StatusCode) -> Response {
     let mut response = match (AuthTemplate {
         csrf,
         error,
@@ -560,7 +698,7 @@ fn form(csrf: &str, error: &str, account: bool, status: StatusCode) -> Response 
 async fn login_page(Extension(auth): Extension<Arc<Auth>>) -> Response {
     match token() {
         Ok(csrf) => {
-            let mut response = form(&csrf, "", false, StatusCode::OK);
+            let mut response = form(&csrf, "", None, StatusCode::OK);
             auth.set_cookie(&mut response, LOGIN_COOKIE, &csrf, 600);
             response
         }
@@ -595,8 +733,8 @@ async fn login(
     {
         return form(
             &input.csrf,
-            "Sign-in failed. Check your account and administrator access.",
-            false,
+            "Sign-in failed. Check your username and password.",
+            None,
             StatusCode::UNAUTHORIZED,
         );
     }
@@ -604,7 +742,7 @@ async fn login(
         let mut response = form(
             &input.csrf,
             "Too many sign-in attempts. Wait one minute and try again.",
-            false,
+            None,
             StatusCode::TOO_MANY_REQUESTS,
         );
         response
@@ -620,19 +758,19 @@ async fn login(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let started = Instant::now();
-    let identity = match tokio::time::timeout(
+    let (identity, role) = match tokio::time::timeout(
         DIRECTORY_TIMEOUT,
         auth.directory.authenticate(&input.username, &password),
     )
     .await
     {
-        Ok(Ok(identity)) => identity,
+        Ok(Ok(found)) => found,
         _ => {
-            tracing::info!(event = "login_denied", "administrator sign-in failed");
+            tracing::info!(event = "login_denied", "sign-in failed");
             if let Err(status) = auth.record(crate::audit::Event::LoginDenied, None) {
                 return status.into_response();
             }
-            return form(&input.csrf, "Sign-in failed. Check your account and administrator access. If the directory is unavailable, try again shortly.", false, StatusCode::UNAUTHORIZED);
+            return form(&input.csrf, "Sign-in failed. Check your username and password. If the directory is unavailable, try again shortly.", None, StatusCode::UNAUTHORIZED);
         }
     };
     let (Ok(session_token), Ok(csrf)) = (token(), token()) else {
@@ -670,14 +808,19 @@ async fn login(
             Session {
                 generation,
                 identity,
+                username: input.username,
                 csrf,
                 created: now,
                 last_used: now,
             },
         );
     }
-    tracing::info!(event = "login_allowed", "administrator signed in");
-    let mut response = Redirect::to("/console").into_response();
+    tracing::info!(event = "login_allowed", "signed in");
+    let mut response = Redirect::to(match role {
+        Role::Admin => "/console",
+        Role::Member => "/me",
+    })
+    .into_response();
     auth.set_cookie(
         &mut response,
         SESSION_COOKIE,
@@ -690,7 +833,7 @@ async fn login(
 
 async fn account(Extension(auth): Extension<Arc<Auth>>, headers: HeaderMap) -> Response {
     match auth.session(&headers).await {
-        Ok((_, session)) => form(&session.csrf, "", true, StatusCode::OK),
+        Ok((_, session, role)) => form(&session.csrf, "", Some(role), StatusCode::OK),
         Err(status) => status.into_response(),
     }
 }
@@ -721,7 +864,7 @@ async fn logout(
     let identity = session.identity.clone();
     store.sessions.remove(&key(&token));
     let audit_result = auth.record(crate::audit::Event::Logout, Some(&identity));
-    tracing::info!(event = "logout", "administrator signed out");
+    tracing::info!(event = "logout", "signed out");
     let mut response = Redirect::to("/auth/login").into_response();
     auth.set_cookie(&mut response, SESSION_COOKIE, "", 0);
     if audit_result.is_err() {
@@ -795,15 +938,15 @@ mod tests {
             &'a self,
             username: &'a str,
             password: &'a str,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Identity, ()>> + Send + 'a>>
-        {
+        ) -> crate::directory::Outcome<'a, (Identity, Role)> {
             Box::pin(async move {
                 if password != "correct" || self.0.load(Ordering::SeqCst) != 1 {
                     return Err(());
                 }
                 let identity = match username {
-                    "admin" => Ok(Identity([7; 16])),
-                    "other-admin" => Ok(Identity([8; 16])),
+                    "admin" => Ok((Identity([7; 16]), Role::Admin)),
+                    "other-admin" => Ok((Identity([8; 16]), Role::Admin)),
+                    "staff" => Ok((STAFF, Role::Member)),
                     _ => Err(()),
                 }?;
                 if let Some(gate) = &self.2 {
@@ -815,18 +958,47 @@ mod tests {
         }
         fn authorized<'a>(
             &'a self,
-            _: &'a Identity,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, ()>> + Send + 'a>>
-        {
+            identity: &'a Identity,
+        ) -> crate::directory::Outcome<'a, Option<Role>> {
             Box::pin(async move {
                 match self.0.load(Ordering::SeqCst) {
-                    1 => Ok(true),
-                    0 => Ok(false),
+                    1 if identity == &STAFF => Ok(Some(Role::Member)),
+                    1 => Ok(Some(Role::Admin)),
+                    0 => Ok(None),
                     _ => Err(()),
                 }
             })
         }
+        fn profile<'a>(&'a self, _: &'a Identity) -> crate::directory::Outcome<'a, Profile> {
+            Box::pin(async move {
+                Ok(Profile {
+                    name: "office-example".into(),
+                    groups: Vec::new(),
+                    rules: crate::directory::PasswordRules {
+                        min_length: Some(7),
+                        ..Default::default()
+                    },
+                    change_wait: Duration::ZERO,
+                })
+            })
+        }
+        fn change_password<'a>(
+            &'a self,
+            _: &'a Identity,
+            current: &'a str,
+            new: &'a str,
+        ) -> crate::directory::PasswordOutcome<'a> {
+            Box::pin(async move {
+                match (current, new) {
+                    ("correct", "unknown") => Err(PasswordError::Unknown),
+                    ("correct", "short") => Err(PasswordError::Rules),
+                    ("correct", _) => Ok(()),
+                    _ => Err(PasswordError::Current),
+                }
+            })
+        }
     }
+    const STAFF: Identity = Identity([9; 16]);
     struct Server {
         auth: Arc<Auth>,
         directory: Arc<FakeDirectory>,
@@ -852,6 +1024,7 @@ mod tests {
                 .merge(crate::console::routes(true, true))
                 .merge(crate::management::routes(true))
                 .merge(routes())
+                .merge(crate::me::routes())
                 .layer(axum::middleware::from_fn(guard))
                 .layer(Extension(auth.clone()))
                 .with_state(Arc::new(AppState::new(crate::config::Config::from_env())));
@@ -922,6 +1095,189 @@ mod tests {
             assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
             cookie.split(';').next().unwrap().to_owned()
         }
+    }
+
+    impl Server {
+        async fn csrf(&self, cookie: &str) -> String {
+            let page = self.request("/auth/account", cookie).await;
+            let page = page.text().await.unwrap();
+            let rest = page.split("name=\"csrf\" value=\"").nth(1).unwrap();
+            rest.split('"').next().unwrap().to_owned()
+        }
+        async fn change(
+            &self,
+            cookie: &str,
+            origin: &str,
+            csrf: &str,
+            current: &str,
+            new: &str,
+        ) -> (StatusCode, String) {
+            let body = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("csrf", csrf)
+                .append_pair("current", current)
+                .append_pair("new", new)
+                .append_pair("confirm", new)
+                .finish();
+            let response = self
+                .client
+                .post(format!("{}/me/password", self.origin))
+                .header(header::ORIGIN, origin)
+                .header(header::COOKIE, cookie)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(body)
+                .send()
+                .await
+                .unwrap();
+            (response.status(), response.text().await.unwrap())
+        }
+    }
+
+    #[tokio::test]
+    async fn staff_reach_only_their_own_page() {
+        let server = Server::start().await;
+        let anonymous = server.request("/me", "").await;
+        assert_eq!(anonymous.status(), StatusCode::SEE_OTHER);
+        assert_eq!(anonymous.headers()[header::LOCATION], "/auth/login");
+
+        let staff = server.login_as("staff", "").await;
+        for path in [
+            "/console",
+            "/console/",
+            "/console/people",
+            "/console/shares",
+            "/console/services",
+            "/console/settings",
+            "/api/state",
+            "/api/console/service-health",
+            "/api/operations",
+            "/api/operations/bad-id",
+            // Unknown paths are closed too, so a later route starts out closed.
+            "/me/other",
+            "/anything",
+        ] {
+            let status = server.request(path, &staff).await.status();
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        }
+        let csrf = server.csrf(&staff).await;
+        for operation in ["account-create", "account-reset", "identity-check"] {
+            let response = server
+                .client
+                .post(format!("{}/api/operations/{operation}", server.origin))
+                .header(header::ORIGIN, &server.origin)
+                .header(header::COOKIE, &staff)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(serde_json::json!({ "csrf": csrf }).to_string())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{operation}");
+        }
+        // The front page shows host telemetry to loopback peers such as
+        // Tailscale Serve, so staff are sent to their own page instead.
+        let front = server.request("/", &staff).await;
+        assert_eq!(front.status(), StatusCode::SEE_OTHER);
+        assert_eq!(front.headers()[header::LOCATION], "/me");
+
+        let page = server.request("/me", &staff).await;
+        assert_eq!(page.status(), StatusCode::OK);
+        assert_eq!(page.headers()[header::CACHE_CONTROL], "no-store");
+        let html = page.text().await.unwrap();
+        assert!(html.contains("office-example") && html.contains("at least 7 characters"));
+        assert!(!html.contains("/console\""));
+        let session = server.request("/auth/account", &staff).await;
+        assert!(!session.text().await.unwrap().contains("administrator"));
+
+        // Administrators keep the console and get their own page as well.
+        let admin = server.login().await;
+        let page = server.request("/me", &admin).await.text().await.unwrap();
+        assert!(page.contains("href=\"/console\""));
+        assert_eq!(
+            server.request("/console", &admin).await.status(),
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn sign_in_leads_each_role_to_its_own_page() {
+        let server = Server::start().await;
+        for (username, landing) in [("admin", "/console"), ("staff", "/me")] {
+            let csrf = "a".repeat(64);
+            let response = server
+                .client
+                .post(format!("{}/auth/login", server.origin))
+                .header(header::ORIGIN, &server.origin)
+                .header(header::COOKIE, format!("{LOGIN_COOKIE}={csrf}"))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(format!("username={username}&password=correct&csrf={csrf}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.headers()[header::LOCATION], landing);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_password_change_ends_the_persons_other_sessions_only() {
+        for (new, expected) in [
+            ("replacement", StatusCode::OK),
+            // An unconfirmed change may have happened, so old sessions end too.
+            ("unknown", StatusCode::SERVICE_UNAVAILABLE),
+        ] {
+            let server = Server::start().await;
+            let elsewhere = server.login_as("staff", "").await;
+            let admin = server.login().await;
+            let here = server.login_as("staff", "").await;
+            let csrf = server.csrf(&here).await;
+            let (status, html) = server
+                .change(&here, &server.origin, &csrf, "correct", new)
+                .await;
+            assert_eq!(status, expected);
+            assert_eq!(
+                html.contains("Reconnect your shared folders"),
+                expected == StatusCode::OK
+            );
+            assert_eq!(
+                server.request("/me", &elsewhere).await.status(),
+                StatusCode::SEE_OTHER
+            );
+            assert_eq!(server.request("/me", &here).await.status(), StatusCode::OK);
+            assert_eq!(server.request("/me", &admin).await.status(), StatusCode::OK);
+        }
+    }
+
+    #[tokio::test]
+    async fn refused_password_changes_keep_sessions_and_are_throttled() {
+        let server = Server::start().await;
+        let other = server.login_as("staff", "").await;
+        let cookie = server.login_as("staff", "").await;
+        let csrf = server.csrf(&cookie).await;
+        let origin = server.origin.clone();
+        for (origin, csrf) in [
+            ("https://other.invalid", csrf.as_str()),
+            (origin.as_str(), "wrong"),
+        ] {
+            let (status, _) = server
+                .change(&cookie, origin, csrf, "correct", "replacement")
+                .await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+        // A form error costs no attempt; two sign-ins and three tries use all five.
+        for (current, new, text) in [
+            ("correct", "correct", "differs from your current one"),
+            ("wrong", "replacement", "current password isn"),
+            ("correct", "short", "accept that password"),
+            ("wrong", "replacement", "current password isn"),
+        ] {
+            let (status, html) = server.change(&cookie, &origin, &csrf, current, new).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(html.contains(text), "missing {text}");
+        }
+        let (status, html) = server
+            .change(&cookie, &origin, &csrf, "correct", "replacement")
+            .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(html.contains("Too many attempts"));
+        assert_eq!(server.request("/me", &other).await.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -1187,6 +1543,7 @@ mod tests {
                     Session {
                         generation: Some("previous enrollment".into()),
                         identity: Identity([7; 16]),
+                        username: "admin".into(),
                         csrf: "old csrf".into(),
                         created: Instant::now(),
                         last_used: Instant::now(),

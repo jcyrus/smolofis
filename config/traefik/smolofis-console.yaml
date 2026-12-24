@@ -1,7 +1,7 @@
 # Installed into Coolify's Traefik only while /etc/smolofis/console-lan opts in.
 # HTTPS hosts no app claims reach the enrolled console backend, which accepts
-# only the hosts in panel-auth.json "origins". Console sign-in paths on HTTP
-# redirect to HTTPS. Apps' Host rules have higher priority and win.
+# only the hosts in panel-auth.json "origins". Console, sign-in and account
+# paths on HTTP redirect to HTTPS. Apps' Host rules have higher priority and win.
 http:
   routers:
     smolofis-console:
@@ -14,7 +14,7 @@ http:
     smolofis-console-redirect:
       entryPoints:
         - http
-      rule: PathPrefix(`/console`) || PathPrefix(`/auth`)
+      rule: PathPrefix(`/console`) || PathPrefix(`/auth`) || Path(`/me`) || PathPrefix(`/me/`)
       priority: 2
       middlewares:
         - smolofis-console-https

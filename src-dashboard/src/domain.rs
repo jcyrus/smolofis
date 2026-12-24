@@ -25,6 +25,13 @@ pub struct DomainConfig {
     pub version: u32,
     pub base_domain: String,
     pub services: DomainServices,
+    /// `domain.py` marks Gitea's cookies Secure unless this is false.
+    #[serde(default = "secure_by_default")]
+    pub gitea_cookie_secure: bool,
+}
+
+fn secure_by_default() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,6 +113,19 @@ pub fn service_urls_for_host(
     }
 }
 
+/// The custom Gitea address, when it is the only one where signing in works:
+/// browsers drop Gitea's Secure cookies on the plain HTTP `host:port` link that
+/// visitors of any other console address get.
+pub fn gitea_sign_in_elsewhere(
+    config: Option<&DomainConfig>,
+    host_header: Option<&str>,
+) -> Option<String> {
+    let cfg = config.filter(|cfg| cfg.gitea_cookie_secure)?;
+    service_urls_for_host(config, host_header)
+        .is_none()
+        .then(|| format!("https://{}/", cfg.services.gitea))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +140,7 @@ mod tests {
                 gitea: "git.office.example.com".into(),
                 coolify: "coolify.office.example.com".into(),
             },
+            gitea_cookie_secure: true,
         }
     }
 
@@ -153,6 +174,22 @@ mod tests {
         }
         assert!(service_urls_for_host(None, Some("office.example.com")).is_none());
         assert!(service_urls_for_host(Some(&cfg), None).is_none());
+    }
+
+    #[test]
+    fn gitea_sign_in_needs_the_domain_only_with_secure_cookies_elsewhere() {
+        let mut cfg = sample();
+        let elsewhere = |cfg: &DomainConfig, host| gitea_sign_in_elsewhere(Some(cfg), Some(host));
+        for host in ["192.168.10.20", "smolofis.local"] {
+            assert_eq!(
+                elsewhere(&cfg, host).as_deref(),
+                Some("https://git.office.example.com/")
+            );
+        }
+        assert_eq!(elsewhere(&cfg, "office.example.com"), None);
+        cfg.gitea_cookie_secure = false;
+        assert_eq!(elsewhere(&cfg, "192.168.10.20"), None);
+        assert_eq!(gitea_sign_in_elsewhere(None, Some("192.168.10.20")), None);
     }
 
     #[test]

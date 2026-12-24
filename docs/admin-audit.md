@@ -22,7 +22,10 @@ No production unit or appliance image has been enabled by this work.
 Each JSONL record contains schema version, wall-clock milliseconds since the
 Unix epoch, a typed event, and an optional raw directory GUID encoded as hex.
 Events currently cover successful credential verification, denied directory
-sign-in, explicit sign-out, and session revocation after directory denial.
+sign-in, explicit sign-out, session revocation after directory denial, and a
+person changing their own password (`password_changed`). An older image cannot
+list operation history from a log that contains `password_changed`; archive the
+log first if you roll back.
 No password, username, cookie, session token, request body, URL, or arbitrary
 error/message string is accepted by the event writer. Failed sign-ins have no
 verified actor and use a null GUID. A separate root-owned local audit preview

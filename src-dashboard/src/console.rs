@@ -329,7 +329,7 @@ fn capacity(used: u64, total: u64) -> String {
     }
 }
 
-fn service_url(
+pub(crate) fn service_url(
     headers: &HeaderMap,
     service_id: &str,
     port: u16,
@@ -527,6 +527,7 @@ mod tests {
         let cfg = crate::domain::DomainConfig {
             version: 1,
             base_domain: "office.example.com".into(),
+            gitea_cookie_secure: true,
             services: crate::domain::DomainServices {
                 console: "office.example.com".into(),
                 gitea: "git.office.example.com".into(),

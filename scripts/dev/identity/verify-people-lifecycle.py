@@ -42,7 +42,9 @@ DIRECTORY_HOST = 'smolofis-dc.office.smolofis.test'
 TARGET = 'iso-people-office'
 OWNER = 'iso-people-owner'
 READER = 'iso-people-reader'
+STAFF = 'iso-people-staff'
 ADMIN_GROUP = 'ISO People Administrators'
+STAFF_GROUP = 'ISO People Staff'
 OFFICE_GROUP = 'ISO People Office'
 EDITORS = 'ISO People Editors'
 UNAPPROVED_GROUP = 'ISO People Unapproved'
@@ -149,7 +151,7 @@ class TraefikHttps(http.client.HTTPSConnection):
         self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
 
 
-def lan_sign_in(password):
+def lan_sign_in(db, passwords):
     """Sign in to the enrolled console over the office network, as staff will.
 
     The request goes through Coolify's Traefik on port 443 and trusts only the
@@ -172,10 +174,11 @@ def lan_sign_in(password):
         for path in (WEB_CA, Path('/var/lib/smolofis/web-ca-public')):
             cleanup.callback(shutil.rmtree, path, ignore_errors=True)
         cleanup.callback(run, 'smolofis-admin', 'console-lan', 'disable')
-        lan_steps(password)
+        lan_steps(db, passwords)
 
 
-def lan_steps(password):
+def lan_steps(db, passwords):
+    password = passwords[OWNER]
     run('smolofis-admin', 'console-lan', 'enable')
     run('smolofis-admin', 'web-ca', 'init')
     context = ssl.create_default_context(cafile=str(WEB_CA / 'ca.crt'))
@@ -184,7 +187,7 @@ def lan_steps(password):
     assert addresses, 'the fixture VM needs a private LAN address for the web CA certificate'
     lan_address = addresses[0]
 
-    def lan(path, *, host=LAN_CONSOLE, origin=LAN_ORIGIN, fields=None, session=None):
+    def lan(path, *, host=LAN_CONSOLE, origin=LAN_ORIGIN, fields=None, form=None, session=None):
         headers = {'Origin': origin}
         data = None
         if session:
@@ -193,6 +196,9 @@ def lan_steps(password):
             headers['Cookie'] = 'smolofis_login=' + fields['csrf']
             headers['Content-Type'] = 'application/x-www-form-urlencoded'
             data = urllib.parse.urlencode(fields)
+        if form is not None:
+            headers['Content-Type'] = 'application/x-www-form-urlencoded'
+            data = urllib.parse.urlencode(form)
         client = TraefikHttps(host, timeout=25, context=context)
         try:
             client.request('POST' if data is not None else 'GET', path, data, headers)
@@ -226,6 +232,34 @@ def lan_steps(password):
     assert lan('/auth/login', host=lan_address, origin='https://' + lan_address)[0] == 421
     print('PASS: an administrator signs in over LAN HTTPS through Traefik with the device web CA;'
           ' other origins and unlisted hosts are refused')
+
+    def sign_in(secret):
+        csrf = read_cookie(lan('/auth/login')[2], 'smolofis_login').value
+        status, _, headers = lan('/auth/login', fields={'username': STAFF, 'password': secret, 'csrf': csrf})
+        if status != 303:
+            return status, None
+        assert headers['Location'] == '/me'
+        return status, 'smolofis_session=' + read_cookie(headers, 'smolofis_session').value
+
+    status, staff = sign_in(passwords[STAFF])
+    assert status == 303, status
+    assert lan('/console', session=staff)[0] == lan('/api/operations', session=staff)[0] == 403
+    status, html, _ = lan('/me', session=staff)
+    # In no folder group: only the guest-readable folder is listed.
+    assert status == 200 and b'smb://192.0.2.17/Public' in html and b'smb://192.0.2.17/Office' not in html
+    csrf = re.search(rb'name="csrf" value="([a-f0-9]+)"', html)[1].decode()
+    replacement = 'Bb2!' + secrets.token_urlsafe(27)
+    age = db.get_minPwdAge()
+    # The account is minutes old, and the default minimum age is a day.
+    db.set_minPwdAge('0')
+    try:
+        status, html, _ = lan('/me/password', session=staff, form={
+            'csrf': csrf, 'current': passwords[STAFF], 'new': replacement, 'confirm': replacement})
+    finally:
+        db.set_minPwdAge(str(age))
+    assert status == 200 and b'Reconnect your shared folders' in html, status
+    assert sign_in(passwords[STAFF])[0] == 401 and sign_in(replacement)[0] == 303
+    print('PASS: staff open only /me over LAN HTTPS, change their own password, and the old one is refused')
 
 
 def read_cookie(headers, name):
@@ -1052,7 +1086,7 @@ def exercise(db, tls, passwords, uid):
             assert all(password.encode() not in body for password in passwords.values())
             # Last: turning the office-network console on and off restarts the
             # backend twice, so the session above is gone. Nothing may follow.
-            lan_sign_in(passwords[OWNER])
+            lan_sign_in(db, passwords)
             return completed, added
         finally:
             proxy.shutdown()
@@ -1076,12 +1110,14 @@ def prepare(tls):
         assert not os.path.lexists(runtime / (unit + '.d'))
         assert not os.path.lexists(Path('/etc/systemd/system') / unit)
     db = samdb()
-    passwords = {name: 'Aa1!' + secrets.token_urlsafe(27) for name in (OWNER, READER, TARGET, 'reset')}
+    passwords = {name: 'Aa1!' + secrets.token_urlsafe(27) for name in (OWNER, READER, STAFF, TARGET, 'reset')}
     db.newuser(OWNER, passwords[OWNER])
     db.newuser(READER, passwords[READER])
-    for group in (OFFICE_GROUP, EDITORS, ADMIN_GROUP, UNAPPROVED_GROUP):
+    db.newuser(STAFF, passwords[STAFF])
+    for group in (OFFICE_GROUP, EDITORS, ADMIN_GROUP, STAFF_GROUP, UNAPPROVED_GROUP):
         db.newgroup(group)
     db.add_remove_group_members(ADMIN_GROUP, [OWNER], True)
+    db.add_remove_group_members(STAFF_GROUP, [STAFF], True)
     base = str(db.domain_dn())
     start_attempted = False
     connection_folder_created = False
@@ -1095,7 +1131,8 @@ def prepare(tls):
         write_json(policy, [guid(entry(db, name)) for name in (OFFICE_GROUP, EDITORS, ADMIN_GROUP)], 0o644)
         write_json(config, {'origins': [ORIGIN, LAN_ORIGIN], 'directory': {
             'url': 'ldaps://' + DIRECTORY_HOST, 'realm': 'OFFICE.SMOLOFIS.TEST', 'base_dn': base,
-            'admin_group_dn': str(entry(db, ADMIN_GROUP).dn), 'reader_dn': str(entry(db, READER).dn),
+            'admin_group_dn': str(entry(db, ADMIN_GROUP).dn),
+            'member_group_dn': str(entry(db, STAFF_GROUP).dn), 'reader_dn': str(entry(db, READER).dn),
             'ca_file': str(ca), 'reader_password_file': str(reader),
         }}, 0o644)
         run('smolofis-admin', 'console-enroll', OWNER, input=passwords[OWNER].encode())

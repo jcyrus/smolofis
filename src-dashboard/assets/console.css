@@ -574,3 +574,31 @@ main.auth-main { margin: 0; padding: 0; width: 100%; max-width: 400px; }
 }
 .office-access-row > div { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
 .office-access-row p { margin: 4px 0 0; color: var(--muted); }
+
+/* Staff self-service (/me): one column, outside the console's sidebar layout. */
+main.me-main { width: 100%; max-width: 760px; margin: 0 auto; padding: 40px 24px 64px; }
+.me-header { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 20px; }
+.me-header .auth-brand { margin-bottom: 20px; }
+.me-header h1 { overflow-wrap: anywhere; }
+.me-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.me-main .button { min-height: 44px; }
+.me-section { display: grid; gap: 16px; margin-top: 44px; }
+.me-section > * { min-width: 0; }
+.me-intro, .me-app p { color: var(--muted); }
+.me-notice { margin-top: 24px; padding: 14px 16px; border-radius: 8px; background: var(--green-soft); }
+.me-section .me-notice { margin-top: 0; }
+.me-copy { display: flex; align-items: center; gap: 12px; margin: 0; }
+.me-copy code { min-width: 0; overflow-wrap: anywhere; user-select: all; font-size: 14px; }
+.me-copy .button { flex: none; margin-left: auto; }
+.me-section > .me-copy .button { margin-left: 0; }
+.me-addresses { display: grid; gap: 10px; margin: 0; }
+.me-addresses > div { display: grid; grid-template-columns: 80px minmax(0, 1fr); gap: 4px 16px; align-items: center; }
+.me-addresses dt { font-size: 13px; font-weight: 600; }
+.me-help summary { cursor: pointer; padding: 10px 0; color: var(--green); font-weight: 550; }
+.me-help ol { margin: 0; padding-left: 22px; }
+.me-app { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.me-form { max-width: 400px; margin: 0; }
+.me-rules { margin: 0; padding-left: 18px; color: var(--muted); font-size: 13px; }
+@media (max-width: 560px) {
+  .me-addresses > div, .me-app { grid-template-columns: minmax(0, 1fr); }
+}

@@ -19,6 +19,7 @@ mod enrollment;
 mod file_service;
 mod handlers;
 mod management;
+mod me;
 mod offboarding;
 mod offboarding_history;
 mod operations;
@@ -171,6 +172,7 @@ async fn main() -> anyhow::Result<()> {
         }
         app = app
             .merge(auth::routes())
+            .merge(me::routes())
             .layer(axum::middleware::from_fn(auth::guard))
             .layer(axum::Extension(auth));
     }

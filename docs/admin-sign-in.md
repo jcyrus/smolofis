@@ -46,6 +46,43 @@ console address cannot submit to another. Exactly one origin may be under
 binds the configuration file's digest, so run
 `sudo smolofis-admin console-enroll` again after changing the list.
 
+### Staff self-service
+
+Add the optional `member_group_dn` to `directory` to let office staff sign in
+to `/me`, where they change their own password and find their shared folders
+and Gitea:
+
+```json
+"member_group_dn": "CN=SmolOfis Staff,CN=Users,DC=office,DC=example"
+```
+
+Without it, only administrators can sign in. Members of this group (nested
+groups count) get HTTP 403 for the console and every operation. Someone in
+both groups is an administrator, and administrators can open `/me` too.
+
+To set it up on an appliance:
+
+1. Create the group, add its `objectGUID` to
+   [`managed-groups.json`](admin-production-setup.md), then add people to it.
+   People refuses to reset or disable an account that is in a group missing
+   from that file.
+2. Keep a copy of `/etc/smolofis/panel-auth.json`, add `member_group_dn`, and
+   check that `origins` lists every address staff will use, for example
+   `https://192.168.10.20`.
+3. Run `sudo smolofis-admin console-enroll <admin>` and restart
+   `smolofis-console-preview.service`.
+
+An image from before this setting refuses the whole file. After rolling back
+to one, restore the copy and enroll again.
+
+A password change binds as the person with their current password, so the
+directory applies its own rules: length, complexity, history and minimum age.
+Samba's default minimum age is one day, so someone given a new password cannot
+replace it until the next day; `/me` says how long is left. To let them change
+it straight away, run `samba-tool domain passwordsettings set --min-pwd-age=0`
+against the directory. A change ends the person's other console sessions.
+Attempts count toward the sign-in limit below.
+
 Keep the configuration and CA protected from untrusted writes. Keep the reader
 password file readable only by the panel account and its trusted operators.
 Passwords are loaded from a file, never from CLI arguments or JSON values.
@@ -82,13 +119,15 @@ the console feature flag. It is not a production authentication toggle yet.
 - User passwords bind directly to the configured realm over LDAPS. Certificate
   chain and hostname verification are mandatory. No plaintext LDAP fallback or
   insecure certificate option exists.
-- Sign-in requires an enabled AD user with membership in the configured group.
+- Sign-in requires an enabled AD user in the administrator group, or in the
+  optional staff group.
   Sessions use the raw 16-byte `objectGUID`, never email or display-name matching.
-- Each protected HTTP request rechecks enabled state and administrator membership
+- Each protected HTTP request rechecks enabled state and group membership
   using the reader account. A denied check deletes that session. Re-enabling
   the account does not restore an already-revoked session. Changes undone before
   any check are not observed: explicit lifecycle-triggered revocation remains
-  part of M3. Password changes alone do not revoke panel sessions yet.
+  part of M3. A change at `/me` revokes the person's other
+  sessions; a reset by an administrator does not yet.
 - Directory errors deny protected access with HTTP 503. They do not silently
   authorize cached sessions. A temporary outage does not delete the session.
 - Sessions live only in process memory and expire after 30 minutes without a
@@ -132,6 +171,7 @@ For the actual Samba integration, compile a Linux binary and run:
 
 ```sh
 bash scripts/identity-lab.sh panel-auth /absolute/path/to/linux/smolofis-panel
+bash scripts/identity-lab.sh panel-staff /absolute/path/to/linux/smolofis-panel
 ```
 
 The runner uses the existing isolated Docker network, publishes no host ports,
