@@ -56,6 +56,24 @@ The Samba operation is based on its supported
 and the installed native provisioning API. This candidate intentionally has a
 version guard; an API upgrade needs renewed acceptance.
 
+### Password policy
+
+A new directory sets the minimum and maximum password age to 0: people can
+replace a password they were given straight away, and passwords do not expire.
+Samba's own defaults are one day and 42 days. Expiry would also stop the
+console's directory reader account, and with it every console sign-in. The
+other rules keep Samba's defaults: at least 7 characters, complexity on, and
+the last 24 passwords refused.
+
+Preparation never changes an existing directory. To give one the same policy,
+run this on the appliance:
+
+```bash
+data=/var/lib/smolofis/directory/domain
+sudo samba-tool domain passwordsettings set --min-pwd-age=0 --max-pwd-age=0 \
+  --configfile="$data/etc/smb.conf" -H "$data/private/sam.ldb"
+```
+
 ## State and interruption behavior
 
 A persistent owner-only lock serializes preparation/status. A synced state file

@@ -184,6 +184,18 @@ def samba_api():
     return provision, system_session
 
 
+def set_password_ages(samdb):
+    # Samba's defaults expire every password after 42 days, including the
+    # console's own reader account, and stop people replacing a password they
+    # were given until the next day. AD stores "never expires" as the minimum
+    # 64-bit value.
+    ages = {'minPwdAge': '0', 'maxPwdAge': str(-2**63)}
+    samdb.modify_ldif(f'dn: {samdb.domain_dn()}\nchangetype: modify\n'
+                      + ''.join(f'replace: {name}\n{name}: {value}\n-\n' for name, value in ages.items()))
+    entry = samdb.search(base=samdb.domain_dn(), scope=0, attrs=list(ages))[0]
+    require(all(str(entry[name][0]) == value for name, value in ages.items()), 'Unexpected password age policy')
+
+
 def provision_domain(plan, password, api):
     import ldb
     from samba.param import LoadParm
@@ -203,6 +215,7 @@ def provision_domain(plan, password, api):
                        use_rfc2307=True, skip_sysvolacl=False, lp=lp)
     require(result.lp.get('bind interfaces only') and result.lp.get('old password allowed period') == 0, 'Unsafe provisioned service policy')
     require(set(result.lp.get('interfaces')) == set(directory_interfaces(plan)), 'Unexpected directory interfaces')
+    set_password_ages(result.samdb)
     entries = result.samdb.search(base=result.samdb.domain_dn(), scope=ldb.SCOPE_BASE, attrs=['objectGUID'])
     require(len(entries) == 1, 'Provisioned domain identity missing')
     return {'domain_sid': str(result.samdb.get_domain_sid()),
