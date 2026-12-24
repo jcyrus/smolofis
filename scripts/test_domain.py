@@ -93,6 +93,9 @@ class DomainHelperTest(unittest.TestCase):
             sample_config(tls={'mode': 'acme-dns', 'provider': 'BAD PROVIDER'}),
             sample_config(dns={'mode': 'local', 'upstreams': ['192.168.10.20']}),
             sample_config(dns={'mode': 'external', 'upstreams': ['1.1.1.1']}),
+            sample_config(gitea_cookie_secure='false'),
+            sample_config(gitea_cookie_secure=0),
+            sample_config(gitea_cookies=False),
         ]
         for bad in cases:
             with self.assertRaises(ValueError, msg=str(bad)):
@@ -111,12 +114,15 @@ class DomainHelperTest(unittest.TestCase):
         self.assertIn('Host(`git.office.example.com`)', acme_yaml)
         self.assertIn('Host(`coolify.office.example.com`) && PathPrefix(`/app`)', acme_yaml)
         self.assertIn('Host(`coolify.office.example.com`) && PathPrefix(`/terminal/ws`)', acme_yaml)
-        self.assertIn('defaultGeneratedCert:', acme_yaml)
-        self.assertIn('resolver: letsencrypt', acme_yaml)
+        # One requester avoids the DNS-01 race, and the default store stays free
+        # for the web CA certificate that answers https://<LAN address>.
+        self.assertEqual(acme_yaml.count('certResolver: letsencrypt'), 1)
+        console = acme_yaml.split('    smolofis-domain-console:\n')[1].split('    smolofis-domain-console-http:\n')[0]
+        self.assertIn('certResolver: letsencrypt', console)
+        self.assertNotIn('stores:', acme_yaml)
         self.assertIn('main: office.example.com', acme_yaml)
         self.assertIn('- "*.office.example.com"', acme_yaml)
         self.assertIn('tls: {}', acme_yaml)
-        self.assertNotIn('certResolver: letsencrypt', acme_yaml)
         self.assertNotIn('smolofis-domain-trust-http:', acme_yaml)
 
         web_ca_cfg = self.domain.validate_config(sample_config(tls={'mode': 'web-ca'}))
@@ -124,7 +130,14 @@ class DomainHelperTest(unittest.TestCase):
         self.assertIn('smolofis-domain-trust-http:', web_ca_yaml)
         self.assertIn('PathPrefix(`/trust`)', web_ca_yaml)
         self.assertIn('tls: {}', web_ca_yaml)
-        self.assertNotIn('defaultGeneratedCert:', web_ca_yaml)
+        self.assertNotIn('certResolver:', web_ca_yaml)
+        self.assertNotIn('stores:', web_ca_yaml)
+
+    def test_gitea_cookies_are_secure_unless_opted_out(self):
+        default = self.domain.validate_config(sample_config())
+        self.assertIn('SMOLOFIS_GITEA_COOKIE_SECURE=true\n', self.domain.render_domain_env(default))
+        opted_out = self.domain.validate_config(sample_config(gitea_cookie_secure=False))
+        self.assertIn('SMOLOFIS_GITEA_COOKIE_SECURE=false\n', self.domain.render_domain_env(opted_out))
 
     def test_dnsmasq_rendering_with_and_without_directory(self):
         cfg = self.domain.validate_config(sample_config())

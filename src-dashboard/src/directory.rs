@@ -1,8 +1,8 @@
 //! Samba AD authentication over certificate-verified LDAPS.
-use ldap3::{Ldap, LdapConnAsync, LdapConnSettings, Scope, SearchEntry, SearchOptions};
+use ldap3::{Ldap, LdapConnAsync, LdapConnSettings, Mod, Scope, SearchEntry, SearchOptions};
 use rustls::pki_types::{pem::PemObject, CertificateDer};
 use serde::Deserialize;
-use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{collections::HashSet, future::Future, pin::Pin, sync::Arc, time::Duration};
 use zeroize::Zeroizing;
 
 pub(crate) type Outcome<'a, T> = Pin<Box<dyn Future<Output = Result<T, ()>> + Send + 'a>>;
@@ -24,6 +24,49 @@ impl Identity {
         Some(Self(bytes))
     }
 }
+
+/// What a verified directory account may open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// Member of the console administrator group.
+    Admin,
+    /// Member of the optional staff group: `/me` only.
+    Member,
+}
+
+/// The domain's password rules, for display. The directory enforces them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PasswordRules {
+    pub min_length: Option<u32>,
+    pub complexity: bool,
+    pub history: Option<u32>,
+}
+
+/// What `/me` shows a person about their own account.
+#[derive(Clone)]
+pub struct Profile {
+    pub name: String,
+    /// Names of every group the person is in, nested groups included.
+    pub groups: Vec<String>,
+    pub rules: PasswordRules,
+    /// How long until the directory's minimum password age allows a change.
+    pub change_wait: Duration,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasswordError {
+    /// The current password was refused.
+    Current,
+    /// The directory refused the new password (length, complexity, history or age).
+    Rules,
+    /// Nothing was changed.
+    Unavailable,
+    /// The change was sent, but its result is not known.
+    Unknown,
+}
+
+pub(crate) type PasswordOutcome<'a> =
+    Pin<Box<dyn Future<Output = Result<(), PasswordError>> + Send + 'a>>;
 
 pub struct Account {
     pub name: String,
@@ -181,8 +224,21 @@ impl Inventory {
 }
 
 pub trait Directory: Send + Sync {
-    fn authenticate<'a>(&'a self, username: &'a str, password: &'a str) -> Outcome<'a, Identity>;
-    fn authorized<'a>(&'a self, identity: &'a Identity) -> Outcome<'a, bool>;
+    fn authenticate<'a>(
+        &'a self,
+        username: &'a str,
+        password: &'a str,
+    ) -> Outcome<'a, (Identity, Role)>;
+    /// The account's current role, or `None` when it may no longer sign in.
+    fn authorized<'a>(&'a self, identity: &'a Identity) -> Outcome<'a, Option<Role>>;
+    fn profile<'a>(&'a self, identity: &'a Identity) -> Outcome<'a, Profile>;
+    /// Self-service change: binds as the person, never as the reader.
+    fn change_password<'a>(
+        &'a self,
+        identity: &'a Identity,
+        current: &'a str,
+        new: &'a str,
+    ) -> PasswordOutcome<'a>;
     fn inventory(&self) -> Outcome<'_, Inventory>;
 }
 
@@ -193,6 +249,9 @@ pub struct DirectoryConfig {
     pub realm: String,
     pub base_dn: String,
     pub admin_group_dn: String,
+    /// Staff who may sign in to `/me`. Absent: only administrators sign in.
+    #[serde(default)]
+    pub member_group_dn: Option<String>,
     pub ca_file: std::path::PathBuf,
     pub reader_dn: String,
     pub reader_password_file: std::path::PathBuf,
@@ -231,6 +290,12 @@ impl AdDirectory {
                 && !config.reader_dn.is_empty(),
             "directory DNs must be explicit"
         );
+        anyhow::ensure!(
+            config.member_group_dn.as_ref().is_none_or(
+                |dn| !dn.trim().is_empty() && !dn.eq_ignore_ascii_case(&config.admin_group_dn)
+            ),
+            "member_group_dn must name a group other than the administrator group"
+        );
         let pem = std::fs::read(&config.ca_file)?;
         let mut roots = rustls::RootCertStore::empty();
         for cert in CertificateDer::pem_slice_iter(&pem) {
@@ -261,14 +326,9 @@ impl AdDirectory {
         })
     }
 
-    /// Read-only setup probe: bind the reader, verify its naming context and group.
+    /// Read-only setup probe: bind the reader, verify its naming context and groups.
     pub(crate) async fn probe(&self) -> Result<(), ()> {
-        let mut ldap = self.connect().await?;
-        ldap.simple_bind(&self.config.reader_dn, &self.reader_password)
-            .await
-            .map_err(|_| ())?
-            .success()
-            .map_err(|_| ())?;
+        let mut ldap = self.reader().await?;
         let (entries, _) = ldap
             .with_search_options(SearchOptions::new().sizelimit(1).timelimit(3))
             .search(
@@ -295,22 +355,19 @@ impl AdDirectory {
         }) {
             return Err(());
         }
-        let (groups, _) = ldap
-            .with_search_options(SearchOptions::new().sizelimit(1).timelimit(3))
-            .search(
-                &self.config.admin_group_dn,
-                Scope::Base,
-                "(objectClass=group)",
-                vec!["1.1"],
-            )
-            .await
-            .map_err(|_| ())?
-            .success()
-            .map_err(|_| ())?;
-        let _ = ldap.unbind().await;
-        if groups.len() != 1 {
-            return Err(());
+        for (group, _) in self.roles() {
+            let (groups, _) = ldap
+                .with_search_options(SearchOptions::new().sizelimit(1).timelimit(3))
+                .search(group, Scope::Base, "(objectClass=group)", vec!["1.1"])
+                .await
+                .map_err(|_| ())?
+                .success()
+                .map_err(|_| ())?;
+            if groups.len() != 1 {
+                return Err(());
+            }
         }
+        let _ = ldap.unbind().await;
         Ok(())
     }
 
@@ -326,6 +383,58 @@ impl AdDirectory {
             let _ = connection.drive().await;
         });
         Ok(ldap)
+    }
+
+    /// A connection bound as the read-only reader account.
+    async fn reader(&self) -> Result<Ldap, ()> {
+        let mut ldap = self.connect().await?;
+        ldap.simple_bind(&self.config.reader_dn, &self.reader_password)
+            .await
+            .map_err(|_| ())?
+            .success()
+            .map_err(|_| ())?;
+        Ok(ldap)
+    }
+
+    /// Groups that grant a role, most privileged first.
+    fn roles(&self) -> impl Iterator<Item = (&str, Role)> {
+        std::iter::once((self.config.admin_group_dn.as_str(), Role::Admin)).chain(
+            self.config
+                .member_group_dn
+                .as_deref()
+                .map(|group| (group, Role::Member)),
+        )
+    }
+
+    async fn role(&self, ldap: &mut Ldap, selector: &str) -> Result<Option<(Identity, Role)>, ()> {
+        for (group, role) in self.roles() {
+            if let Some(identity) = self.find(ldap, selector, group).await? {
+                return Ok(Some((identity, role)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The enabled account with this GUID.
+    async fn person(
+        &self,
+        ldap: &mut Ldap,
+        identity: &Identity,
+        attributes: Vec<&str>,
+    ) -> Result<SearchEntry, ()> {
+        let filter = format!(
+            "(&(objectClass=user){}(!(userAccountControl:1.2.840.113556.1.4.803:=2)))",
+            guid_selector(identity)
+        );
+        let (entries, _) = ldap
+            .with_search_options(SearchOptions::new().sizelimit(2).timelimit(3))
+            .search(&self.config.base_dn, Scope::Subtree, &filter, attributes)
+            .await
+            .map_err(|_| ())?
+            .success()
+            .map_err(|_| ())?;
+        let [entry] = <[_; 1]>::try_from(entries).map_err(|_| ())?;
+        Ok(SearchEntry::construct(entry))
     }
 
     async fn inventory_entries(
@@ -359,17 +468,22 @@ impl AdDirectory {
         ))
     }
 
-    fn filter(&self, selector: &str) -> String {
-        format!("(&(objectClass=user){selector}(!(userAccountControl:1.2.840.113556.1.4.803:=2))(memberOf:1.2.840.113556.1.4.1941:={}))", ldap3::ldap_escape(&self.config.admin_group_dn))
+    fn filter(selector: &str, group: &str) -> String {
+        format!("(&(objectClass=user){selector}(!(userAccountControl:1.2.840.113556.1.4.803:=2))(memberOf:1.2.840.113556.1.4.1941:={}))", ldap3::ldap_escape(group))
     }
 
-    async fn find(&self, ldap: &mut Ldap, selector: &str) -> Result<Option<Identity>, ()> {
+    async fn find(
+        &self,
+        ldap: &mut Ldap,
+        selector: &str,
+        group: &str,
+    ) -> Result<Option<Identity>, ()> {
         let (entries, _) = ldap
             .with_search_options(SearchOptions::new().sizelimit(2).timelimit(3))
             .search(
                 &self.config.base_dn,
                 Scope::Subtree,
-                &self.filter(selector),
+                &Self::filter(selector, group),
                 vec!["objectGUID"],
             )
             .await
@@ -385,6 +499,39 @@ impl AdDirectory {
         let entry = SearchEntry::construct(entries.into_iter().next().ok_or(())?);
         Ok(Some(Identity(object_guid(&entry)?)))
     }
+}
+
+fn guid_selector(identity: &Identity) -> String {
+    let guid: String = identity.0.iter().map(|b| format!("\\{b:02x}")).collect();
+    format!("(objectGUID={guid})")
+}
+
+/// The quoted UTF-16LE form Active Directory expects in `unicodePwd`.
+fn unicode_password(password: &str) -> Zeroizing<Vec<u8>> {
+    // Sized up front, so growing never leaves a copy behind in freed memory.
+    let mut bytes = Zeroizing::new(Vec::with_capacity(password.len() * 2 + 4));
+    for unit in std::iter::once(0x22)
+        .chain(password.encode_utf16())
+        .chain(std::iter::once(0x22))
+    {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes
+}
+
+/// Time left before the domain's minimum password age allows a change.
+/// `minPwdAge` is a negative count of 100 ns ticks; `pwdLastSet` counts the
+/// same ticks from 1601. A zero `pwdLastSet` means a change is already due.
+fn change_wait(last_set: i64, min_age: i64, now: Duration) -> Duration {
+    if last_set <= 0 || min_age >= 0 {
+        return Duration::ZERO;
+    }
+    let ticks = |time: Duration| u64::try_from(time.as_nanos() / 100).unwrap_or(u64::MAX);
+    let now = ticks(now + Duration::from_secs(11_644_473_600));
+    let allowed = last_set
+        .unsigned_abs()
+        .saturating_add(min_age.unsigned_abs());
+    Duration::from_secs(allowed.saturating_sub(now).div_ceil(10_000_000))
 }
 
 fn object_guid(entry: &SearchEntry) -> Result<[u8; 16], ()> {
@@ -503,12 +650,7 @@ fn attribute_present(entry: &SearchEntry, name: &str) -> bool {
 impl Directory for AdDirectory {
     fn inventory(&self) -> Outcome<'_, Inventory> {
         Box::pin(async move {
-            let mut ldap = self.connect().await?;
-            ldap.simple_bind(&self.config.reader_dn, &self.reader_password)
-                .await
-                .map_err(|_| ())?
-                .success()
-                .map_err(|_| ())?;
+            let mut ldap = self.reader().await?;
             let (people, people_limited) = self
                 .inventory_entries(
                     &mut ldap,
@@ -622,7 +764,11 @@ impl Directory for AdDirectory {
         })
     }
 
-    fn authenticate<'a>(&'a self, username: &'a str, password: &'a str) -> Outcome<'a, Identity> {
+    fn authenticate<'a>(
+        &'a self,
+        username: &'a str,
+        password: &'a str,
+    ) -> Outcome<'a, (Identity, Role)> {
         Box::pin(async move {
             if !valid_username(username) || password.is_empty() || password.len() > 1024 {
                 return Err(());
@@ -634,36 +780,148 @@ impl Directory for AdDirectory {
                 .map_err(|_| ())?
                 .success()
                 .map_err(|_| ())?;
-            let identity = self
-                .find(
+            let found = self
+                .role(
                     &mut ldap,
                     &format!("(sAMAccountName={})", ldap3::ldap_escape(username)),
                 )
                 .await?
                 .ok_or(())?;
             let _ = ldap.unbind().await;
-            Ok(identity)
+            Ok(found)
         })
     }
 
-    fn authorized<'a>(&'a self, identity: &'a Identity) -> Outcome<'a, bool> {
+    fn authorized<'a>(&'a self, identity: &'a Identity) -> Outcome<'a, Option<Role>> {
         Box::pin(async move {
-            let mut ldap = self.connect().await?;
-            ldap.simple_bind(&self.config.reader_dn, &self.reader_password)
+            let mut ldap = self.reader().await?;
+            let found = self.role(&mut ldap, &guid_selector(identity)).await?;
+            let _ = ldap.unbind().await;
+            Ok(found
+                .filter(|(found, _)| found == identity)
+                .map(|(_, role)| role))
+        })
+    }
+
+    fn profile<'a>(&'a self, identity: &'a Identity) -> Outcome<'a, Profile> {
+        Box::pin(async move {
+            let mut ldap = self.reader().await?;
+            let person = self
+                .person(&mut ldap, identity, vec!["sAMAccountName", "pwdLastSet"])
+                .await?;
+            let (groups, _) = self
+                .inventory_entries(
+                    &mut ldap,
+                    &format!(
+                        "(&(objectCategory=group)(member:1.2.840.113556.1.4.1941:={}))",
+                        ldap3::ldap_escape(&person.dn)
+                    ),
+                    vec!["sAMAccountName"],
+                )
+                .await?;
+            let (domain, _) = ldap
+                .with_search_options(SearchOptions::new().sizelimit(1).timelimit(3))
+                .search(
+                    &self.config.base_dn,
+                    Scope::Base,
+                    "(objectClass=*)",
+                    vec![
+                        "minPwdLength",
+                        "pwdProperties",
+                        "pwdHistoryLength",
+                        "minPwdAge",
+                    ],
+                )
                 .await
                 .map_err(|_| ())?
                 .success()
                 .map_err(|_| ())?;
-            let guid = identity
-                .0
-                .iter()
-                .map(|byte| format!("\\{byte:02x}"))
-                .collect::<String>();
-            let found = self
-                .find(&mut ldap, &format!("(objectGUID={guid})"))
-                .await?;
             let _ = ldap.unbind().await;
-            Ok(found.as_ref() == Some(identity))
+            let [domain] = <[_; 1]>::try_from(domain).map_err(|_| ())?;
+            let domain = SearchEntry::construct(domain);
+            let number = |entry: &SearchEntry, name: &str| {
+                attribute(entry, name)
+                    .ok()
+                    .and_then(|value| value.parse::<i64>().ok())
+            };
+            let count =
+                |name: &str| number(&domain, name).and_then(|value| u32::try_from(value).ok());
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| ())?;
+            Ok(Profile {
+                name: attribute(&person, "sAMAccountName")?.to_owned(),
+                groups: groups
+                    .iter()
+                    .filter_map(|entry| attribute(entry, "sAMAccountName").ok())
+                    .map(str::to_owned)
+                    .collect(),
+                rules: PasswordRules {
+                    min_length: count("minPwdLength"),
+                    complexity: number(&domain, "pwdProperties")
+                        .is_some_and(|properties| properties & 1 != 0),
+                    history: count("pwdHistoryLength"),
+                },
+                change_wait: change_wait(
+                    number(&person, "pwdLastSet").unwrap_or(0),
+                    number(&domain, "minPwdAge").unwrap_or(0),
+                    now,
+                ),
+            })
+        })
+    }
+
+    fn change_password<'a>(
+        &'a self,
+        identity: &'a Identity,
+        current: &'a str,
+        new: &'a str,
+    ) -> PasswordOutcome<'a> {
+        Box::pin(async move {
+            let unavailable = |_| PasswordError::Unavailable;
+            // An empty password would make the bind below anonymous and succeed.
+            if current.is_empty() || new.is_empty() {
+                return Err(PasswordError::Unavailable);
+            }
+            let mut reader = self.reader().await.map_err(unavailable)?;
+            // The GUID decides whose password this is, not a submitted name.
+            let person = self
+                .person(&mut reader, identity, vec!["sAMAccountName"])
+                .await
+                .map_err(unavailable)?;
+            let _ = reader.unbind().await;
+            let mut ldap = self.connect().await.map_err(unavailable)?;
+            let bound = ldap
+                .simple_bind(&person.dn, current)
+                .await
+                .map_err(|_| PasswordError::Unavailable)?;
+            match bound.rc {
+                0 => (),
+                49 => return Err(PasswordError::Current),
+                _ => return Err(PasswordError::Unavailable),
+            }
+            // Deleting the old value and adding the new one is the self-service
+            // change; a replace would be an administrator's reset.
+            let (old, new) = (unicode_password(current), unicode_password(new));
+            let attribute = b"unicodePwd".as_slice();
+            let result = ldap
+                .modify(
+                    &person.dn,
+                    vec![
+                        Mod::Delete(attribute, HashSet::from([old.as_slice()])),
+                        Mod::Add(attribute, HashSet::from([new.as_slice()])),
+                    ],
+                )
+                .await
+                .map_err(|_| PasswordError::Unknown)?;
+            let _ = ldap.unbind().await;
+            match result.rc {
+                0 => Ok(()),
+                // constraintViolation and unwillingToPerform: the bind above
+                // already proved the current password, so the rules refused it.
+                19 | 53 => Err(PasswordError::Rules),
+                _ => Err(PasswordError::Unavailable),
+            }
         })
     }
 }
@@ -799,6 +1057,62 @@ mod tests {
             "not json".to_owned(),
         ] {
             assert_eq!(parse_office_groups(bad.as_bytes()), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn passwords_are_quoted_utf16_little_endian() {
+        assert_eq!(
+            unicode_password("aé").as_slice(),
+            [0x22, 0, 0x61, 0, 0xe9, 0, 0x22, 0]
+        );
+    }
+
+    #[test]
+    fn minimum_password_age_is_counted_from_the_last_change() {
+        let day = -864_000_000_000;
+        let now = Duration::from_secs(1_800_000_000);
+        let ticks = |secs: i64| (secs + 11_644_473_600) * 10_000_000;
+        let set = |ago: i64| ticks(1_800_000_000 - ago);
+        assert_eq!(
+            change_wait(set(3600), day, now),
+            Duration::from_secs(82_800)
+        );
+        assert_eq!(change_wait(set(90_000), day, now), Duration::ZERO);
+        // No minimum age, or a change that is already due.
+        assert_eq!(change_wait(set(0), 0, now), Duration::ZERO);
+        assert_eq!(change_wait(0, day, now), Duration::ZERO);
+        // Extreme values neither panic nor wrap.
+        assert!(change_wait(i64::MAX, i64::MIN, now) > Duration::from_secs(1));
+    }
+
+    fn config(member: Option<&str>) -> DirectoryConfig {
+        let mut value = serde_json::json!({
+            "url": "ldaps://dc.office.example", "realm": "OFFICE.EXAMPLE",
+            "base_dn": "DC=office,DC=example", "admin_group_dn": "CN=Admins,DC=office,DC=example",
+            "ca_file": "/nonexistent/ca.pem", "reader_dn": "CN=reader,DC=office,DC=example",
+            "reader_password_file": "/nonexistent/password"
+        });
+        if let Some(member) = member {
+            value["member_group_dn"] = member.into();
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn the_staff_group_is_optional_and_never_the_administrator_group() {
+        assert!(config(None).member_group_dn.is_none());
+        let error = |member| {
+            AdDirectory::new(config(member))
+                .err()
+                .expect("the CA file does not exist")
+                .to_string()
+        };
+        for bad in ["", " ", "cn=admins,dc=office,dc=example"] {
+            assert!(error(Some(bad)).contains("member_group_dn"), "{bad}");
+        }
+        for good in [None, Some("CN=Staff,DC=office,DC=example")] {
+            assert!(!error(good).contains("member_group_dn"));
         }
     }
 }

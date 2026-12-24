@@ -34,6 +34,9 @@ PY
             --server-role=dc --dns-backend=SAMBA_INTERNAL --use-rfc2307 \
             --host-ip=10.83.0.10 --adminpass="$(password Administrator)" \
             --option='acl_xattr:security_acl_name=user.NTACL' > /lab/provision.log 2>&1
+        # Match the appliance: a replaced password stops working at once.
+        # Provisioning does not save this as an --option.
+        sed -i '/^\[global\]/a old password allowed period = 0' /etc/samba/smb.conf
         for name in alice reader outsider ldap-reader; do
             samba-tool user create "$name" "$(password "$name")" \
                 --mail-address="$name@lab.smolofis.test" >/dev/null

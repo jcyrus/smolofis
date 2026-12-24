@@ -34,7 +34,31 @@ pub struct FolderAccess<'a> {
     pub viewers: Option<Vec<&'a str>>,
 }
 
+/// A shared folder one person can open, for their own page.
+pub struct MemberFolder<'a> {
+    pub share: &'a Share,
+    pub can_edit: bool,
+}
+
 impl Connection {
+    /// The folders a member of these groups can open. The file service itself
+    /// decides access; this only keeps the page from listing closed folders.
+    pub fn member_folders(&self, groups: &[String]) -> Vec<MemberFolder<'_>> {
+        let member_of = |group: &Option<String>| {
+            group
+                .as_deref()
+                .is_some_and(|group| groups.iter().any(|name| name.eq_ignore_ascii_case(group)))
+        };
+        self.shares
+            .iter()
+            .filter_map(|share| {
+                let can_edit = member_of(&share.write_group);
+                (can_edit || share.guest_read || member_of(&share.read_group))
+                    .then_some(MemberFolder { share, can_edit })
+            })
+            .collect()
+    }
+
     /// The user name people type when a file share asks them to sign in.
     /// A bare name fails: macOS then sends the domain ".", which Samba and
     /// the directory both treat as "a local account on this server".
@@ -229,6 +253,31 @@ pub(crate) mod tests {
         assert_eq!(connection.shares[0].name, "Office");
         assert!(public.guest_read && public.read_group.is_none());
         assert_eq!(public.write_group.as_deref(), Some("Public Editors"));
+    }
+
+    #[test]
+    fn member_folders_follow_group_names_and_guest_access() {
+        let connection = sample();
+        let open = |groups: &[&str]| {
+            let groups: Vec<String> = groups.iter().map(|group| group.to_string()).collect();
+            connection
+                .member_folders(&groups)
+                .iter()
+                .map(|folder| (folder.share.name.clone(), folder.can_edit))
+                .collect::<Vec<_>>()
+        };
+        let public = ("Public".to_owned(), false);
+        assert_eq!(open(&[]), std::slice::from_ref(&public));
+        assert_eq!(open(&["Office Editorsx"]), std::slice::from_ref(&public));
+        assert_eq!(
+            open(&["Office Viewers"]),
+            [("Office".to_owned(), false), public.clone()]
+        );
+        assert_eq!(
+            open(&["office editors", "Office Viewers"]),
+            [("Office".to_owned(), true), public]
+        );
+        assert_eq!(open(&["Public Editors"]), [("Public".to_owned(), true)]);
     }
 
     #[test]

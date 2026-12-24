@@ -54,7 +54,7 @@ sudo smolofis-admin console-lan disable
   bridges can still reach port 8091 and must sign in like anyone else.
 - The route (`config/traefik/smolofis-console.yaml`) sends HTTPS requests for
   hosts no app claims to the backend, at the lowest priority, so apps' Host
-  rules win. HTTP requests for `/console` and `/auth` redirect to HTTPS.
+  rules win. HTTP requests for `/console`, `/auth` and `/me` redirect to HTTPS.
   `smolofis-firstboot` installs the route at boot only while the marker exists.
 - The backend accepts only the hosts listed in `origins` in
   `/etc/smolofis/panel-auth.json` ([sign-in](admin-sign-in.md)). Add the LAN
@@ -85,6 +85,9 @@ sudo smolofis-admin web-ca issue    # reissue now, for example after a rename
 - Devices install the CA from `http://<this server>/trust`. Before
   installing, compare the fingerprint on that page with `web-ca status`, the
   `show` output, or the server's login screen.
+- It works beside a [custom domain](custom-domain.md) with `acme-dns`. Browsers
+  send no server name for `https://<IP>`, so Traefik answers with the web CA
+  certificate; the domain's names still get the Let's Encrypt wildcard.
 - HSTS stays off: Gitea and Coolify still use plain HTTP on the same host.
 
 ## Prerequisites before an isolated VM trial

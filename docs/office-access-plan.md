@@ -352,26 +352,37 @@ page returns 403, and the code fails on second use.
 
 ## Step 4 — Staff self-service
 
-Today the guard admits only the administrator group.
+Setup: [staff self-service](admin-sign-in.md#staff-self-service).
 
-- [ ] Change `Directory::authorized` in `src-dashboard/src/directory.rs` to
-      return a role: `Admin` for the administrator group, `Member` for the
-      application access group already used for Gitea, otherwise denied.
-- [ ] Members land on `/me`. `/console/*` and `/api/operations/*` return 403
-      for them.
-- [ ] **Change password:** the member binds over LDAPS with their current
+- [x] `Directory::authorized` in `src-dashboard/src/directory.rs` returns a
+      role: `Admin` for the administrator group, `Member` for the optional
+      `directory.member_group_dn` group (`SmolOfis Staff` by convention),
+      otherwise denied. It is its own group rather than the planned
+      `SmolOfis Gitea Users`, so opening `/me` and using Gitea stay separate
+      decisions. Without the setting, only administrators sign in. Only an
+      administrator can enroll the device.
+- [x] Members land on `/me`. Every other protected path, including
+      `/console/*`, `/api/state` and `/api/operations/*`, returns 403 for
+      them; `/` redirects to `/me`.
+- [x] **Change password:** the member binds over LDAPS with their current
       password and performs the self-service `unicodePwd` delete-and-add
       change. No worker privilege is involved. Show the domain's password
       length and complexity rules, read from the directory. After success,
       revoke the member's other panel sessions and tell them to reconnect
       mapped drives. The directory already runs with
       `old password allowed period=0`.
-- [ ] **My folders:** the share inventory filtered to the member's group SIDs,
-      showing Windows and macOS addresses, copy buttons and step-by-step
+- [x] **My folders:** the file service's shares filtered to the member's
+      groups by name (`connection.json` names groups, not SIDs), nested
+      groups included, showing Windows and macOS addresses, copy buttons and step-by-step
       connection instructions.
-- [ ] **My apps:** launchers for Gitea and, after step 6, for the catalog apps
-      the member's groups can use.
-- [ ] Throttle password changes per account with the existing login limiter.
+- [x] **My apps:** a launcher for Gitea. It follows the address the page was
+      opened at: `http://<address>:3000` by IP, the custom domain's URL there.
+- [ ] After step 6, launchers for the catalog apps the member's groups can use.
+- [x] Throttle password changes per account with the existing login limiter.
+- [x] Checked against a real Samba AD in the isolated lab (`identity-lab.sh
+      panel-staff`): roles, rules, minimum password age, the change itself,
+      session revocation, and the old password refused.
+- [ ] Check the acceptance below on the appliance, with SMB and Gitea.
 
 **Acceptance:** a member cannot open an administrator page or call an
 operation. A member changes their password; the old password is refused by

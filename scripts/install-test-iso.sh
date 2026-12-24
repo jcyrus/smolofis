@@ -1182,6 +1182,8 @@ done
 curl -fsSk --max-time 5 --resolve smolofis.local:443:127.0.0.1 https://smolofis.local/ | grep -qx console-lan-probe
 location=$(curl -sS --max-time 5 -o /dev/null -w '%{redirect_url}' -H 'Host: smolofis.local' http://127.0.0.1/console)
 [[ "$location" == https://smolofis.local/console ]]
+location=$(curl -sS --max-time 5 -o /dev/null -w '%{redirect_url}' -H 'Host: smolofis.local' http://127.0.0.1/me)
+[[ "$location" == https://smolofis.local/me ]]
 # Apps keep their routes: an app's Host rule (as Coolify deploys them) beats
 # the console's catch-all, and Gitea and Coolify still answer on their own
 # ports (they are not served through Traefik).

@@ -17,6 +17,8 @@ pub enum Event {
     LoginDenied,
     Logout,
     SessionRevoked,
+    /// A person changed their own password at `/me`.
+    PasswordChanged,
     LocalEnrollmentAuthorized,
     LocalConsoleLocked,
     LocalEnrollmentApplied,

@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Your account · SmolOfis</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%2334664b'/%3E%3Cpath d='M5 7h14M5 12h10M5 17h6' stroke='white' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/assets/console.css">
+  <script src="/assets/me.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<main class="me-main" id="main" tabindex="-1">
+  <header class="me-header">
+    <div>
+      <a class="auth-brand" href="/me">SmolOfis</a>
+      <h1>{{ profile.name }}</h1>
+    </div>
+    <div class="me-actions">
+      {% if admin %}<a class="button secondary" href="/console">Open the console</a>{% endif %}
+      <form method="post" action="/auth/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="button secondary">Sign out</button></form>
+    </div>
+  </header>
+
+  {% match notice %}
+  {% when Notice::Changed %}
+  <div class="me-notice" role="status">
+    <strong>Your password was changed.</strong>
+    <p>Other browsers signed in to your account were signed out. Reconnect your shared folders with the new password: Windows and Mac keep trying the old one until you do.</p>
+  </div>
+  {% when Notice::Error with (text) %}
+  <div class="auth-error" role="alert">{{ text }}</div>
+  {% when Notice::None %}
+  {% endmatch %}
+
+  <section class="me-section" aria-labelledby="folders-heading">
+    <h2 id="folders-heading">Shared folders</h2>
+    {% if let Some(connection) = connection %}
+    {% if folders.is_empty() %}
+    <p class="me-intro">You can't open any shared folders yet. Ask your office administrator for access.</p>
+    {% else %}
+    <p class="me-intro">When your computer asks who you are, type this username and your office password.</p>
+    <p class="me-copy"><code>{{ connection.user_name(profile.name) }}</code><button type="button" class="button secondary" data-copy hidden aria-label="Copy your username">Copy</button></p>
+    <ul class="member-folder-list" role="list">
+      {% for folder in folders %}
+      <li class="member-folder" aria-labelledby="folder-{{ loop.index }}">
+        <div class="member-folder-heading"><h3 id="folder-{{ loop.index }}">{{ folder.share.name }}</h3><span class="member-folder-tag">{% if folder.can_edit %}Can edit{% else %}View only{% endif %}</span></div>
+        <dl class="me-addresses">
+          <div><dt>Windows</dt><dd class="me-copy"><code>{{ connection.windows_address(folder.share) }}</code><button type="button" class="button secondary" data-copy hidden aria-label="Copy the Windows address of {{ folder.share.name }}">Copy</button></dd></div>
+          <div><dt>Mac</dt><dd class="me-copy"><code>{{ connection.mac_address(folder.share) }}</code><button type="button" class="button secondary" data-copy hidden aria-label="Copy the Mac address of {{ folder.share.name }}">Copy</button></dd></div>
+        </dl>
+      </li>
+      {% endfor %}
+    </ul>
+    <details class="me-help"><summary>How to open a folder on Windows</summary><ol><li>Copy the Windows address.</li><li>Open File Explorer, paste it into the address bar and press Enter.</li><li>Sign in with the username above and your office password.</li></ol></details>
+    <details class="me-help"><summary>How to open a folder on a Mac</summary><ol><li>Copy the Mac address.</li><li>In Finder, choose Go, then Connect to Server.</li><li>Paste the address and choose Connect.</li><li>Sign in as a registered user with the username above and your office password.</li></ol></details>
+    {% endif %}
+    {% else %}
+    <p class="me-intro">Shared folders aren't set up yet.</p>
+    {% endif %}
+  </section>
+
+  {% if let Some(gitea) = gitea %}
+  <section class="me-section" aria-labelledby="apps-heading">
+    <h2 id="apps-heading">Apps</h2>
+    <div class="member-folder me-app">
+      <div><h3>Gitea</h3><p>Git repositories. Gitea may use a separate account; ask your office administrator.</p>
+      {% if let Some(address) = gitea.sign_in_at %}<p>Signing in works only at <a class="text-link" href="{{ address }}">{{ address }}</a>. If that address doesn't open, ask your office administrator.</p>{% endif %}</div>
+      <a class="button secondary" href="{{ gitea.url }}">Open Gitea</a>
+    </div>
+  </section>
+  {% endif %}
+
+  <section class="me-section" aria-labelledby="password-heading">
+    <h2 id="password-heading">Change your password</h2>
+    <p class="me-intro">This password opens your shared folders and this page.</p>
+    {% if let Some(wait) = wait %}<p class="me-notice">Your password was set recently. You can change it in about {{ wait }}.</p>{% endif %}
+    <form method="post" action="/me/password" class="auth-form me-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="text" name="" value="{{ profile.name }}" autocomplete="username" hidden>
+      <div class="auth-field"><label for="current">Current password</label><input id="current" name="current" type="password" autocomplete="current-password" maxlength="1024" required></div>
+      <div class="auth-field"><label for="new">New password</label><input id="new" name="new" type="password" autocomplete="new-password" maxlength="128" required aria-describedby="password-rules">
+        <ul class="me-rules" id="password-rules">{% for rule in rules %}<li>{{ rule }}</li>{% endfor %}</ul></div>
+      <div class="auth-field"><label for="confirm">New password again</label><input id="confirm" name="confirm" type="password" autocomplete="new-password" maxlength="128" required></div>
+      <button type="submit" class="button primary">Change password</button>
+    </form>
+  </section>
+</main>
+</body>
+</html>

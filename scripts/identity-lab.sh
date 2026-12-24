@@ -44,13 +44,14 @@ prepare() {
 }
 
 case "${1:-test}" in
-panel-auth|panel-enrollment|panel-private-https)
+panel-auth|panel-staff|panel-enrollment|panel-private-https)
     [[ -n "${2:-}" && -f "$2" ]] || { echo 'panel-auth requires an absolute Linux panel binary path' >&2; exit 2; }
     case "$2" in /*) ;; *) echo 'panel binary path must be absolute' >&2; exit 2 ;; esac
     export SMOLOFIS_LAB_PANEL_BINARY="$2"
     compose up --build --detach --wait dc
     compose exec -T dc python3 /usr/local/bin/lab-panel-auth prepare
     mode=verify
+    [[ "$1" != panel-staff ]] || mode=staff
     [[ "$1" != panel-enrollment ]] || mode=enrollment
     [[ "$1" != panel-private-https ]] || mode=private-https
     docker compose -f "$COMPOSE_FILE" -f "${SCRIPT_DIR}/dev/identity/compose.panel-auth.yml" run --rm panel-auth "$mode"
@@ -181,5 +182,5 @@ stop)
 status)
     compose ps
     ;;
-*) echo 'usage: scripts/identity-lab.sh [up|test|personal-owner|migration|sessions|live-smb|backup|stop|status|panel-auth /absolute/linux-binary|panel-enrollment /absolute/linux-binary|panel-private-https /absolute/linux-binary]' >&2; exit 2 ;;
+*) echo 'usage: scripts/identity-lab.sh [up|test|personal-owner|migration|sessions|live-smb|backup|stop|status|panel-auth /absolute/linux-binary|panel-staff /absolute/linux-binary|panel-enrollment /absolute/linux-binary|panel-private-https /absolute/linux-binary]' >&2; exit 2 ;;
 esac
