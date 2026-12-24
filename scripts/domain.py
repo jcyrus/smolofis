@@ -282,15 +282,8 @@ def render_traefik_dynamic(cfg):
     source_ranges = list(cfg['lan_cidrs']) + ['127.0.0.1/32', '::1/128', '172.16.0.0/12']
     range_lines = '\n'.join(f'          - {cidr}' for cidr in source_ranges)
 
+    router_tls = '      tls: {}\n'
     if cfg['tls']['mode'] == 'acme-dns':
-        router_tls = (
-            '      tls:\n'
-            '        certResolver: letsencrypt\n'
-            '        domains:\n'
-            f'          - main: {base_domain}\n'
-            '            sans:\n'
-            f'              - "*.{base_domain}"\n'
-        )
         default_tls_block = (
             'tls:\n'
             '  stores:\n'
@@ -303,7 +296,6 @@ def render_traefik_dynamic(cfg):
             f'            - "*.{base_domain}"\n'
         )
     else:
-        router_tls = '      tls: {}\n'
         default_tls_block = ''
 
     trust_router = ''
