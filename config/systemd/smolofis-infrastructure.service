@@ -20,6 +20,7 @@ RemainAfterExit=yes
 # Compose picks up docker-compose.yml from the image, plus an operator's
 # docker-compose.override.yml when one exists.
 WorkingDirectory=/etc/smolofis
+EnvironmentFile=-/etc/smolofis/domain.env
 
 # Generates per-device secrets and persistent storage tracks (idempotent).
 ExecStartPre=/usr/local/bin/smolofis-firstboot

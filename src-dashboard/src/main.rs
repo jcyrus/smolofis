@@ -14,6 +14,7 @@ mod backup_health;
 mod config;
 mod console;
 mod directory;
+mod domain;
 mod enrollment;
 mod file_service;
 mod handlers;
@@ -88,13 +89,14 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let mut config = config::Config::from_env();
+    let mut lan = false;
     if private_preview {
         // The separate private service cannot be widened by environment overrides.
         config.console_enabled = true;
         // Only the root-owned LAN opt-in widens it, so Traefik can reach it over a
         // Docker bridge. smolofis-console-firewall.service, which this unit
         // requires, drops 8091 on every other interface.
-        let lan = enrollment::opt_in_marker(std::path::Path::new(CONSOLE_LAN_MARKER))?;
+        lan = enrollment::opt_in_marker(std::path::Path::new(CONSOLE_LAN_MARKER))?;
         config.bind_addr = if lan {
             "0.0.0.0:8091"
         } else {
@@ -158,7 +160,10 @@ async fn main() -> anyhow::Result<()> {
             std::path::Path::new(&path),
             auth_state.as_deref().map(std::path::Path::new),
         )?;
-        if private_preview || management_enabled {
+        if private_preview && lan {
+            // LAN-only appliances may omit Tailscale while keeping HTTPS + enrollment.
+            auth.require_secure_enrolled()?;
+        } else if private_preview || management_enabled {
             transport::private_host(auth.private_transport_origin()?)?;
         }
         if management_enabled {

@@ -168,6 +168,7 @@ async fn page(
             "Live mode",
         ),
     };
+    let custom_domain = crate::domain::load();
     let services: Vec<_> = snap.services.iter().map(|service| {
         let port = match service.id {
             "gitea" => state.config.gitea_public_port,
@@ -191,7 +192,7 @@ async fn page(
                 "gitea" => "Gitea hosts repositories and the interface for Git workflows. If it is unavailable, your team may not be able to reach its repositories.",
                 _ => "Coolify manages application deployments. If it is unavailable, its management interface may not respond; deployed applications have their own health checks.",
             },
-            url: (port != 0).then(|| app_url(&headers, port)),
+            url: (port != 0).then(|| service_url(&headers, service.id, port, custom_domain.as_ref())),
         }
     }).collect();
     let directory_enabled = management.0 && auth.is_some() && admin.is_some();
@@ -326,6 +327,23 @@ fn capacity(used: u64, total: u64) -> String {
     } else {
         format!("{} / {} GiB", fmt_gib(used), fmt_gib(total))
     }
+}
+
+fn service_url(
+    headers: &HeaderMap,
+    service_id: &str,
+    port: u16,
+    custom: Option<&crate::domain::DomainConfig>,
+) -> String {
+    let host_header = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    if let Some(urls) = crate::domain::service_urls_for_host(custom, host_header) {
+        match service_id {
+            "gitea" => return urls.gitea,
+            "coolify" => return urls.coolify,
+            _ => {}
+        }
+    }
+    app_url(headers, port)
 }
 
 fn app_url(headers: &HeaderMap, port: u16) -> String {
@@ -502,6 +520,36 @@ mod tests {
         let html = people_page(None);
         assert!(!html.contains("data-signin-domain") && !html.contains("connects</h3>"));
         assert!(html.contains("They sign in to shared folders with this username and password."));
+    }
+
+    #[test]
+    fn service_links_use_custom_domain_for_matching_console_host() {
+        let cfg = crate::domain::DomainConfig {
+            version: 1,
+            base_domain: "office.example.com".into(),
+            services: crate::domain::DomainServices {
+                console: "office.example.com".into(),
+                gitea: "git.office.example.com".into(),
+                coolify: "coolify.office.example.com".into(),
+            },
+        };
+        let mut custom_headers = HeaderMap::new();
+        custom_headers.insert(header::HOST, "office.example.com".parse().unwrap());
+        assert_eq!(
+            service_url(&custom_headers, "gitea", 3000, Some(&cfg)),
+            "https://git.office.example.com/"
+        );
+        assert_eq!(
+            service_url(&custom_headers, "coolify", 8000, Some(&cfg)),
+            "https://coolify.office.example.com/"
+        );
+
+        let mut ts_headers = HeaderMap::new();
+        ts_headers.insert(header::HOST, "smolofis.tailnet.ts.net".parse().unwrap());
+        assert_eq!(
+            service_url(&ts_headers, "gitea", 3000, Some(&cfg)),
+            "http://smolofis.tailnet.ts.net:3000/"
+        );
     }
 
     #[test]

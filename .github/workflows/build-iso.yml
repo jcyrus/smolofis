@@ -74,6 +74,11 @@ jobs:
       - name: Check managed shared folders
         run: python3 -m unittest discover -s scripts/shares -p 'test_*.py'
 
+      - name: Check custom domain helper
+        run: |
+          python3 -m py_compile scripts/domain.py scripts/web_ca.py
+          python3 -m unittest scripts/test_domain.py
+
       - name: Check dependency advisories
         uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
         with:

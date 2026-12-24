@@ -168,6 +168,11 @@ else
     rm -f "${STATE_ROOT}/coolify/proxy/dynamic/smolofis-console.yaml"
 fi
 
+# Reconcile optional custom domain files before Traefik and the stack start.
+if [[ -f /usr/local/lib/smolofis/domain.py ]]; then
+    /usr/bin/python3 -I /usr/local/lib/smolofis/domain.py render-boot >/dev/null
+fi
+
 # ---------------------------------------------------------------------------
 # Per-device secrets (generated once, then immutable)
 # ---------------------------------------------------------------------------

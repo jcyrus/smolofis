@@ -14,6 +14,7 @@
 #   sudo smolofis-admin console-status|console-lock
 #   sudo smolofis-admin console-lan enable|disable|status   # console over LAN HTTPS via Traefik
 #   sudo smolofis-admin web-ca init|issue|renew|status      # the device web CA for LAN HTTPS
+#   sudo smolofis-admin domain plan|status|apply [--confirm]|clear [--confirm]
 #   sudo smolofis-admin console-audit-init|console-audit-archive
 #   sudo smolofis-admin directory-prepare|directory-status
 #   sudo smolofis-admin office-files status|render|join|grant-signed-in-read [--confirm]
@@ -80,9 +81,19 @@ provision_gitea() {
 provision_coolify() {
     wait_healthy smolofis-coolify || return 1
     log "claiming the Coolify root account and closing registration"
-    local lan_ip
+    local lan_ip domain_pair wildcard_domain="" coolify_fqdn=""
     lan_ip="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
-    docker exec --env-file "${ADMIN_ENV}" -e "SMOLOFIS_LAN_IP=${lan_ip}" smolofis-coolify php artisan tinker --execute='
+    if [[ -f /etc/smolofis/domain.json && -f /usr/local/lib/smolofis/domain.py ]]; then
+        domain_pair="$(/usr/bin/python3 -I -c 'import sys; sys.path.insert(0, "/usr/local/lib/smolofis"); import domain; cfg = domain.validate_config(domain.read_json(domain.DOMAIN_CONFIG), directory_plan=domain.load_directory_plan()); print("https://" + cfg["base_domain"], "https://" + cfg["services"]["coolify"])' 2>/dev/null || true)"
+        if [[ -n "${domain_pair}" ]]; then
+            read -r wildcard_domain coolify_fqdn <<<"${domain_pair}"
+        fi
+    fi
+    docker exec --env-file "${ADMIN_ENV}" \
+        -e "SMOLOFIS_LAN_IP=${lan_ip}" \
+        -e "SMOLOFIS_WILDCARD_DOMAIN=${wildcard_domain}" \
+        -e "SMOLOFIS_COOLIFY_FQDN=${coolify_fqdn}" \
+        smolofis-coolify php artisan tinker --execute='
         $user = App\Models\User::find(0);
         if (! $user) {
             $user = (new App\Models\User)->forceFill([
@@ -97,12 +108,22 @@ provision_coolify() {
                 $user->teams()->attach($team, ["role" => "owner"]);
             }
         }
-        App\Models\InstanceSettings::updateOrCreate(["id" => 0], ["is_registration_enabled" => false]);
+        $custom_fqdn = getenv("SMOLOFIS_COOLIFY_FQDN");
+        $instance_attrs = ["is_registration_enabled" => false];
+        if ($custom_fqdn) {
+            $instance_attrs["fqdn"] = $custom_fqdn;
+        }
+        App\Models\InstanceSettings::updateOrCreate(["id" => 0], $instance_attrs);
         // Coolify would build app domains from the public IP, which is the router.
-        // Follow the LAN IP, and leave a domain the operator chose alone.
+        // Respect a configured custom domain; otherwise follow the LAN IP while
+        // leaving an operator-chosen domain alone.
         $settings = App\Models\Server::find(0)->settings;
+        $custom_wildcard = getenv("SMOLOFIS_WILDCARD_DOMAIN");
         $ip = getenv("SMOLOFIS_LAN_IP");
-        if ($ip && (blank($settings->wildcard_domain) || preg_match("#^http://[0-9.]+\.sslip\.io$#", $settings->wildcard_domain))) {
+        if ($custom_wildcard) {
+            $settings->wildcard_domain = $custom_wildcard;
+            $settings->save();
+        } elseif ($ip && (blank($settings->wildcard_domain) || preg_match("#^http://[0-9.]+\.sslip\.io$#", $settings->wildcard_domain))) {
             $settings->wildcard_domain = "http://".$ip.".sslip.io";
             $settings->save();
         }
@@ -304,6 +325,22 @@ case "${1:-}" in
         web_ca_banner
         exit 0
         ;;
+    domain)
+        [[ $# -ge 2 ]] || die "usage: smolofis-admin domain {plan|status|apply [--confirm]|clear [--confirm]}"
+        sub="$2"
+        shift 2
+        case "${sub}" in
+            plan|status)
+                [[ $# -eq 0 ]] || die "usage: smolofis-admin domain ${sub}"
+                ;;
+            apply|clear)
+                [[ $# -eq 0 || ( $# -eq 1 && "$1" == "--confirm" ) ]] \
+                    || die "usage: smolofis-admin domain ${sub} [--confirm]"
+                ;;
+            *) die "usage: smolofis-admin domain {plan|status|apply [--confirm]|clear [--confirm]}" ;;
+        esac
+        exec /usr/bin/python3 -I /usr/local/lib/smolofis/domain.py "${sub}" "$@"
+        ;;
     console-lan)
         [[ $# -eq 2 ]] || die "usage: smolofis-admin console-lan {enable|disable|status}"
         console_lan "$2"
@@ -367,7 +404,7 @@ case "${1:-}" in
         log "time zone is ${zone}; nightly backups now run around 03:00 local time"
         ;;
     *)
-        echo "usage: smolofis-admin provision|show|timezone <zone>|directory-prepare|directory-status|console-enroll <username>|console-status|console-lock|console-operation-status <operation-id>|console-operation-list|console-job-init|console-job-run|console-job-status <operation-id>|console-job-list|console-job-recover|console-access-check|console-setup-check|console-audit-init|console-audit-archive|console-lan <enable|disable|status>|web-ca <init|issue|renew|status>" >&2
+        echo "usage: smolofis-admin provision|show|timezone <zone>|directory-prepare|directory-status|console-enroll <username>|console-status|console-lock|console-operation-status <operation-id>|console-operation-list|console-job-init|console-job-run|console-job-status <operation-id>|console-job-list|console-job-recover|console-access-check|console-setup-check|console-audit-init|console-audit-archive|console-lan <enable|disable|status>|web-ca <init|issue|renew|status>|domain <plan|status|apply|clear>" >&2
         echo "       smolofis-admin console-job-offboarding-{plan,status,record} <operation-id>" >&2
         echo "       smolofis-admin console-job-offboarding-begin <operation-id> <smb|gitea> [retry-id]" >&2
         echo "       smolofis-admin console-job-offboarding-run <operation-id> <smb|gitea> [retry-id]" >&2
