@@ -128,7 +128,7 @@ services:
       start_period: 60s
 
   coolify-db:
-    image: postgres:15.19-alpine
+    image: postgres:15.20-alpine
     container_name: smolofis-coolify-db
     restart: unless-stopped
     env_file:
