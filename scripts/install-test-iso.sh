@@ -840,6 +840,9 @@ python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["phase"] == "prepa
 test "$prepared" = "$(smolofis-admin directory-prepare)"
 test "$prepared" = "$(smolofis-admin directory-status)"
 samba-tool ntacl sysvolcheck --configfile="$data/domain/etc/smb.conf" >&2
+policy=$(samba-tool domain passwordsettings show --configfile="$data/domain/etc/smb.conf" -H "$data/domain/private/sam.ldb")
+grep -qx 'Minimum password age (days): 0' <<< "$policy"
+grep -qx 'Maximum password age (days): 0' <<< "$policy"
 test "$before" = "$(sha256sum /etc/resolv.conf /etc/hosts /etc/samba/smb.conf)"
 sha256sum "$data/bootstrap-state.json"
 EOF
