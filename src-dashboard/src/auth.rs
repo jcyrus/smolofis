@@ -392,13 +392,18 @@ impl Auth {
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
     }
 
-    pub fn private_transport_origin(&self) -> anyhow::Result<&str> {
+    pub fn require_secure_enrolled(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.secure && self.enrollment.is_some(),
             "private HTTPS requires secure authentication and local enrollment"
         );
         self.generation()
             .map_err(|_| anyhow::anyhow!("local enrollment is locked or unavailable"))?;
+        Ok(())
+    }
+
+    pub fn private_transport_origin(&self) -> anyhow::Result<&str> {
+        self.require_secure_enrolled()?;
         tailnet_origin(&self.origins)
     }
 }
@@ -1487,6 +1492,16 @@ mod tests {
         assert!(tailnet_origin(std::slice::from_ref(&lan)).is_err());
         let other = "https://other.tail72ba9d.ts.net".to_owned();
         assert!(tailnet_origin(&[tailnet, other]).is_err());
+    }
+
+    #[test]
+    fn require_secure_enrolled_rejects_http_and_unenrolled() {
+        let directory = Arc::new(FakeDirectory::ready());
+        let https_auth =
+            Auth::new(vec!["https://office.example.com".into()], directory.clone()).unwrap();
+        assert!(https_auth.require_secure_enrolled().is_err());
+        let http_auth = Auth::new(vec!["http://127.0.0.1:8091".into()], directory).unwrap();
+        assert!(http_auth.require_secure_enrolled().is_err());
     }
 
     #[test]

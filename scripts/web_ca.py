@@ -32,7 +32,9 @@ import sys
 import tempfile
 import uuid
 
+ETC = Path(os.environ.get('SMOLOFIS_ETC', '/etc/smolofis'))
 DATA = Path(os.environ.get('SMOLOFIS_DATA', '/var/lib/smolofis'))
+DOMAIN_CONFIG = ETC / 'domain.json'
 CA_DIR = DATA / 'web-ca'
 PUBLIC = DATA / 'web-ca-public'
 PROXY = DATA / 'coolify' / 'proxy'
@@ -65,8 +67,41 @@ def hostname():
     return name
 
 
+def custom_domain():
+    """Return configured custom base_domain when tls.mode is web-ca, else None."""
+    if not DOMAIN_CONFIG.exists():
+        return None
+    try:
+        raw = json.loads(DOMAIN_CONFIG.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    tls = raw.get('tls')
+    base = raw.get('base_domain')
+    if isinstance(tls, dict) and tls.get('mode') == 'web-ca' and isinstance(base, str) and base:
+        if re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+', base):
+            if not base.endswith('.local'):
+                return base
+    return None
+
+
 def dns_names(host):
-    return sorted({'smolofis.local', f'{host}.local'})
+    names = {'smolofis.local', f'{host}.local'}
+    extra = custom_domain()
+    if extra:
+        names.add(extra)
+        names.add(f'*.{extra}')
+    return sorted(names)
+
+
+def permitted_dns_names(host):
+    names = {'smolofis.local', f'{host}.local'}
+    extra = custom_domain()
+    if extra:
+        names.add(extra)
+        names.add(f'.{extra}')
+    return sorted(names)
 
 
 def lan_addresses():
@@ -101,6 +136,7 @@ def mobileconfig(pem, host):
     der = openssl('x509', '-outform', 'DER', input=pem)
     data = base64.b64encode(der).decode()
     profile, payload = uuid.uuid4(), uuid.uuid4()
+    permitted = ', '.join(permitted_dns_names(host))
     return f'''<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -117,7 +153,7 @@ def mobileconfig(pem, host):
       <key>PayloadVersion</key><integer>1</integer>
     </dict>
   </array>
-  <key>PayloadDescription</key><string>Trusts HTTPS for the SmolOfis appliance {host} on your office network. It is limited to smolofis.local, {host}.local and private network addresses.</string>
+  <key>PayloadDescription</key><string>Trusts HTTPS for the SmolOfis appliance {host} on your office network. It is limited to {permitted} and private network addresses.</string>
   <key>PayloadDisplayName</key><string>SmolOfis {host}</string>
   <key>PayloadIdentifier</key><string>local.smolofis.{host}.web-ca</string>
   <key>PayloadRemovalDisallowed</key><false/>
@@ -130,7 +166,7 @@ def mobileconfig(pem, host):
 
 
 def ca_config(host):
-    names = dns_names(host)
+    names = permitted_dns_names(host)
     lines = ['[req]', 'distinguished_name = dn', 'prompt = no', 'x509_extensions = v3_ca', '',
              '[dn]', 'O = SmolOfis', f'CN = SmolOfis web CA ({host})', '',
              '[v3_ca]', 'basicConstraints = critical, CA:TRUE, pathlen:0',
@@ -145,6 +181,7 @@ def publish(pem, host):
     write(PUBLIC / 'smolofis-ca.crt', pem, 0o644)
     write(PUBLIC / 'smolofis-ca.mobileconfig', mobileconfig(pem, host), 0o644)
     write(PUBLIC / 'fingerprint.txt', (fingerprint(pem) + '\n').encode(), 0o644)
+    write(PUBLIC / 'permitted.txt', ('\n'.join(dns_names(host)) + '\n').encode(), 0o644)
     PUBLIC.chmod(0o755)
 
 
@@ -162,7 +199,7 @@ def init():
                       '-days', str(CA_DAYS), '-config', config.name)
     write(CA_DIR / 'ca.crt', pem, 0o644)
     publish(pem, host)
-    return {'created': True, 'fingerprint_sha256': fingerprint(pem), 'permitted': dns_names(host)
+    return {'created': True, 'fingerprint_sha256': fingerprint(pem), 'permitted': permitted_dns_names(host)
             + [str(n) for n in PRIVATE_V4]}
 
 
@@ -208,6 +245,11 @@ def leaf_addresses():
     return sorted(re.findall(r'IP Address:([0-9.]+)', text), key=ipaddress.ip_address)
 
 
+def leaf_dns_names():
+    text = openssl('x509', '-noout', '-ext', 'subjectAltName', '-in', str(LEAF_CRT)).decode()
+    return sorted(re.findall(r'DNS:([^,\s]+)', text))
+
+
 def renew():
     if not (CA_DIR / 'ca.key').exists():
         return {'renewed': False, 'reason': 'no web CA'}
@@ -221,6 +263,8 @@ def renew():
             reasons.append('expires within 30 days')
         if leaf_addresses() != lan_addresses():
             reasons.append('LAN addresses changed')
+        if leaf_dns_names() != dns_names(hostname()):
+            reasons.append('DNS names changed')
     if not reasons:
         return {'renewed': False, 'reason': 'current'}
     return {**issue(), 'renewed': True, 'reason': ', '.join(reasons)}

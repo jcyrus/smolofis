@@ -117,7 +117,7 @@
   <h3>Linux and Firefox</h3>
   <ol><li>Firefox keeps its own list: <b>Settings → Privacy &amp; Security → View Certificates → Authorities → Import</b>, and trust it for websites.</li></ol>
 
-  <p class="note">This certificate can vouch only for smolofis.local, this server's own .local name and private office network addresses.
+  <p class="note">This certificate can vouch only for {% match permitted %}{% when Some with (names) %}{{ names }}{% when None %}smolofis.local, this server's own .local name{% endmatch %} and private office network addresses.
     It cannot be used to impersonate any other website. Remove it from the same settings if this server leaves your office.</p>
 {% when None %}
   <p class="note missing">Secure access has not been set up on this server yet. An administrator turns it on with

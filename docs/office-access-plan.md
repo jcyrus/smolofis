@@ -426,9 +426,12 @@ under `/var/lib/smolofis/apps/<id>`, which would need their own routing and
 backup code.
 
 **Decision needed (D3): how apps are addressed.** mDNS cannot resolve
-`app.smolofis.local`. Recommended: publish `<app>.office.smolofis.internal`
-records in the appliance directory's DNS, which works when DHCP hands out the
-appliance as DNS server, and fall back to a fixed port per app. The web CA
+`app.smolofis.local`. For offices with an owned domain, see
+[optional custom LAN-only domain](custom-domain.md) (`<app>.<base_domain>` with
+local split-horizon DNS and Cloudflare DNS-01 wildcard TLS or offline
+`web-ca`). Otherwise, publish `<app>.office.smolofis.internal` records in the
+appliance directory's DNS, which works when DHCP hands out the appliance as DNS
+server, and fall back to a fixed port per app. The web CA
 issues the certificates; extend its name constraints to
 `office.smolofis.internal`.
 

@@ -85,8 +85,8 @@
 
   <h2>Apps</h2>
   <div class="apps">
-    <a data-port="{{ gitea_port }}" href="#">Gitea<span>Code and projects</span></a>
-    <a data-port="{{ coolify_port }}" href="#">Coolify<span>Deployments</span></a>
+    <a {% match gitea_url %}{% when Some with (url) %}href="{{ url }}"{% when None %}data-port="{{ gitea_port }}" href="#"{% endmatch %}>Gitea<span>Code and projects</span></a>
+    <a {% match coolify_url %}{% when Some with (url) %}href="{{ url }}"{% when None %}data-port="{{ coolify_port }}" href="#"{% endmatch %}>Coolify<span>Deployments</span></a>
   </div>
 
   <p class="note">Administrators manage this server from the SmolOfis console.

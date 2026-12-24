@@ -207,7 +207,8 @@ run_in_chroot "apt-get install -y --no-install-recommends \
     nftables \
     openssl \
     restic \
-    rsync"
+    rsync \
+    dnsmasq-base"
 
 # ---------------------------------------------------------------------------
 # Stage 3 — Docker Engine from the official repository
@@ -360,6 +361,7 @@ for feature in office-permissions directory-writes; do
     done
 done
 install -o root -g root -m 0644 "${SCRIPT_DIR}/web_ca.py" "${ROOTFS}/usr/local/lib/smolofis/web_ca.py"
+install -o root -g root -m 0644 "${SCRIPT_DIR}/domain.py" "${ROOTFS}/usr/local/lib/smolofis/domain.py"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/shares/standalone.py" "${ROOTFS}/usr/local/lib/smolofis/standalone.py"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/shares/office_files.py" "${ROOTFS}/usr/local/lib/smolofis/office_files.py"
 install -o root -g root -m 0644 "${SCRIPT_DIR}/shares/member.py" \
@@ -403,6 +405,7 @@ install -o root -g root -m 0644 \
     "${REPO_ROOT}/config/systemd/smolofis-console-firewall.service" \
     "${REPO_ROOT}/config/systemd/smolofis-web-cert.service" \
     "${REPO_ROOT}/config/systemd/smolofis-web-cert.timer" \
+    "${REPO_ROOT}/config/systemd/smolofis-dns.service" \
     "${ROOTFS}/etc/systemd/system/"
 
 # Install the private console units as image defaults so local preview overrides
@@ -577,6 +580,7 @@ systemctl --root="${ROOTFS}" enable \
     smolofis-console-autostart.timer \
     smolofis-console-firewall.service \
     smolofis-web-cert.timer \
+    smolofis-dns.service \
     smolofis-office-files.service \
     smolofis-backup.timer \
     smolofis-office-vault.timer \

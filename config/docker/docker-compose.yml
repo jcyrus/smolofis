@@ -27,9 +27,11 @@ services:
     environment:
       USER_UID: "1000"
       USER_GID: "1000"
-      GITEA__server__DOMAIN: smolofis.local
-      GITEA__server__ROOT_URL: http://smolofis.local:3000/
+      GITEA__server__DOMAIN: ${SMOLOFIS_GITEA_DOMAIN:-smolofis.local}
+      GITEA__server__ROOT_URL: ${SMOLOFIS_GITEA_ROOT_URL:-http://smolofis.local:3000/}
+      GITEA__server__SSH_DOMAIN: ${SMOLOFIS_GITEA_SSH_DOMAIN:-smolofis.local}
       GITEA__server__SSH_PORT: "2222"
+      GITEA__session__COOKIE_SECURE: ${SMOLOFIS_GITEA_COOKIE_SECURE:-false}
       GITEA__service__DISABLE_REGISTRATION: "true"
       GITEA__actions__ENABLED: "true"
       # Skip the install wizard: the runner cannot register until Gitea is set up.
@@ -93,7 +95,7 @@ services:
     environment:
       APP_ENV: production
       APP_NAME: SmolOfis Coolify
-      APP_URL: http://smolofis.local:8000
+      APP_URL: ${SMOLOFIS_COOLIFY_URL:-http://smolofis.local:8000}
       DB_CONNECTION: pgsql
       DB_HOST: coolify-db
       DB_PORT: "5432"

@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use askama::Template;
 use axum::extract::{ConnectInfo, FromRequestParts, Path, State};
-use axum::http::{header, request::Parts, StatusCode};
+use axum::http::{header, request::Parts, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Json, Response};
 use serde_json::json;
 use tracing::error;
@@ -66,6 +66,8 @@ struct ServiceCard {
     detail: String,
     /// Host-mapped port for the quick link; 0 means "no external UI".
     port: u16,
+    /// Explicit HTTPS URL when served under a configured custom domain.
+    url: Option<String>,
 }
 
 #[derive(Template)]
@@ -97,6 +99,8 @@ struct LandingTemplate {
     phase_label: &'static str,
     gitea_port: u16,
     coolify_port: u16,
+    gitea_url: Option<String>,
+    coolify_url: Option<String>,
 }
 
 /// The device web CA's public files, written by `smolofis-admin web-ca`.
@@ -107,6 +111,7 @@ const WEB_CA_PUBLIC: &str = "web-ca-public";
 #[template(path = "trust.html")]
 struct TrustTemplate {
     fingerprint: Option<String>,
+    permitted: Option<String>,
 }
 
 fn web_ca_file(state: &AppState, name: &str) -> Option<Vec<u8>> {
@@ -128,7 +133,22 @@ fn parse_fingerprint(raw: &[u8]) -> Option<String> {
 pub async fn trust(State(state): State<Arc<AppState>>) -> Response {
     let fingerprint =
         web_ca_file(&state, "fingerprint.txt").and_then(|raw| parse_fingerprint(&raw));
-    render(TrustTemplate { fingerprint }.render())
+    let permitted = web_ca_file(&state, "permitted.txt").and_then(|raw| {
+        let text = std::str::from_utf8(&raw).ok()?;
+        let names: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        (!names.is_empty()).then(|| names.join(", "))
+    });
+    render(
+        TrustTemplate {
+            fingerprint,
+            permitted,
+        }
+        .render(),
+    )
 }
 
 /// GET /trust/{file}: the CA certificate or the Apple configuration profile.
@@ -191,14 +211,23 @@ impl Exposure {
 /// GET / — server-renders the full dashboard with current values so the
 /// first paint is real data; the embedded script keeps it live afterwards.
 /// Visitors without telemetry access get the landing page instead.
-pub async fn dashboard(State(state): State<Arc<AppState>>, exposure: Exposure) -> Response {
+pub async fn dashboard(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    exposure: Exposure,
+) -> Response {
     let snap = state.snapshot().await;
+    let custom_domain = crate::domain::load();
+    let host_header = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    let custom_urls = crate::domain::service_urls_for_host(custom_domain.as_ref(), host_header);
     if !exposure.shows_telemetry(&snap) {
         let landing = LandingTemplate {
             phase: snap.phase.as_str(),
             phase_label: landing_label(snap.phase),
             gitea_port: state.config.gitea_public_port,
             coolify_port: state.config.coolify_public_port,
+            gitea_url: custom_urls.as_ref().map(|u| u.gitea.clone()),
+            coolify_url: custom_urls.as_ref().map(|u| u.coolify.clone()),
         };
         return render(landing.render());
     }
@@ -219,7 +248,7 @@ pub async fn dashboard(State(state): State<Arc<AppState>>, exposure: Exposure) -
         uptime: fmt_uptime(m.uptime_secs),
         load_one: format!("{:.2}", m.load_one),
         tailscale_ip: m.tailscale_ip.clone(),
-        services: service_cards(&state, &snap),
+        services: service_cards(&state, &snap, custom_urls.as_ref()),
     };
     render(template.render())
 }
@@ -350,7 +379,11 @@ fn api_metrics(m: &Metrics) -> serde_json::Value {
     })
 }
 
-fn service_cards(state: &AppState, snap: &Snapshot) -> Vec<ServiceCard> {
+fn service_cards(
+    state: &AppState,
+    snap: &Snapshot,
+    custom_urls: Option<&crate::domain::ServiceUrls>,
+) -> Vec<ServiceCard> {
     snap.services
         .iter()
         .map(|s: &ServiceStatus| ServiceCard {
@@ -369,6 +402,11 @@ fn service_cards(state: &AppState, snap: &Snapshot) -> Vec<ServiceCard> {
                 "coolify" => state.config.coolify_public_port,
                 _ => 0,
             },
+            url: custom_urls.and_then(|urls| match s.id {
+                "gitea" => Some(urls.gitea.clone()),
+                "coolify" => Some(urls.coolify.clone()),
+                _ => None,
+            }),
         })
         .collect()
 }
