@@ -77,10 +77,12 @@ to one, restore the copy and enroll again.
 
 A password change binds as the person with their current password, so the
 directory applies its own rules: length, complexity, history and minimum age.
-Samba's default minimum age is one day, so someone given a new password cannot
-replace it until the next day; `/me` says how long is left. To let them change
-it straight away, run `samba-tool domain passwordsettings set --min-pwd-age=0`
-against the directory. A change ends the person's other console sessions.
+New directories have no minimum age and passwords do not expire. A directory
+created before that became the default keeps Samba's one-day minimum, so
+someone given a new password cannot replace it until the next day (`/me` says
+how long is left), and its 42-day expiry. See
+[password policy](directory-bootstrap.md#password-policy) for the command that
+changes both. A change ends the person's other console sessions.
 Attempts count toward the sign-in limit below.
 
 Keep the configuration and CA protected from untrusted writes. Keep the reader
